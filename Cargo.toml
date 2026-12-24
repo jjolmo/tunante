@@ -8,6 +8,7 @@ members = [
     "crates/tunante-decoder",
     "crates/tunante-helper",
     "crates/tunante-art",
+    "crates/tunante-net",
     # Android only. Nothing else in the workspace depends on it, and it builds
     # for no other target — `cargo check` on a desktop host will refuse to link
     # it, which is why CI has to name targets rather than say --workspace.

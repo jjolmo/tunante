@@ -1,0 +1,45 @@
+[package]
+name = "tunante-net"
+version = "0.1.0"
+edition = "2021"
+description = "Network folders: WebDAV and SFTP backends, the local mirror cache, credentials"
+license = "GPL-2.0-or-later"
+
+[features]
+default = []
+# OS keyrings for desktop builds (Keychain, Credential Manager; Linux talks to
+# the Secret Service over zbus itself). Off on Android, where Kotlin keeps the
+# secrets in the Android Keystore and hands them over at process start.
+keyring = ["dep:keyring", "dep:zbus"]
+
+[dependencies]
+tunante-core = { path = "../tunante-core", default-features = false }
+thiserror = "2"
+log = "0.4"
+parking_lot = "0.12"
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The same ureq the art crate already brings into every image, rustls + ring.
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+# Direct, for the pinning verifier that ureq's TlsConfig cannot take.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = "1"
+webpki-roots = "1"
+quick-xml = "0.37"
+percent-encoding = "2"
+httpdate = "1"
+base64 = "0.22"
+# SFTP. ring, not aws-lc-rs (which builds C with CMake under cargo ndk); with
+# default features off the algorithms the plan needs are listed by hand.
+russh = { version = "0.67", default-features = false, features = ["ring", "key-rsa", "key-ecdsa", "key-encryption", "kex-ecdh", "kex-dh", "cipher-aes-ctr", "cipher-aes-gcm", "hash-sha1"] }
+russh-sftp = "4"
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "sync", "macros"] }
+unicode-normalization = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"], optional = true }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"], optional = true }
