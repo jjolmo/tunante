@@ -589,7 +589,8 @@ jobs:
           git config --global --add safe.directory '*'
 
           # --no-default-features: no tray on the phone, no GTK in the image.
-          cargo build --release --no-default-features -p tunante -p tunante-decoder
+          # --features net: network folders are as useful on a phone.
+          cargo build --release --no-default-features --features net -p tunante -p tunante-decoder
 
           # The bar for "no regression": every emulator backend opens a real
           # fixture and returns PCM that is not silence, and the out-of-process

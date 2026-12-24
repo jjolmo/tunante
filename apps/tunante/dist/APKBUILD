@@ -87,7 +87,8 @@ build() {
 	# mande, y eso es exactamente `--locked`.
 	# --no-default-features: apaga el tray (GTK), que en el teléfono no
 	# significa nada y metería gtk3 entero en la imagen.
-	cargo build --release --locked --no-default-features \
+	# --features net: las carpetas de red valen igual en un teléfono.
+	cargo build --release --locked --no-default-features --features net \
 		-p tunante \
 		-p tunante-decoder
 }
