@@ -236,6 +236,12 @@ public final class NativeBridge {
     /** Connect and list the root. Blocking: call from a thread. */
     public static native String nativeNetTest(String formJson);
 
+    /** Child folders of dir on the form's server: {ok, dir, folders} or a failed test. Blocking. */
+    public static native String nativeNetBrowse(String formJson, String dir);
+
+    /** Drop the folder browser's connection. */
+    public static native void nativeNetBrowseClose();
+
     /** Add a source and start indexing it: {ok, id}. The secret stays in memory only. */
     public static native String nativeNetAdd(String formJson);
 
@@ -245,7 +251,7 @@ public final class NativeBridge {
     /** The edit form of a source, secrets left out. */
     public static native String nativeNetSourceForm(String id);
 
-    /** Remove a source with its tracks and its mirror. */
+    /** Remove a source with its tracks and its mirror; finishes on a worker. */
     public static native String nativeNetRemove(String id);
 
     /** Re-index a source now, retrying it if it was offline. */

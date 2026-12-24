@@ -11,7 +11,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, Fmt } from "theme.slint";
 import { FolderRow, LooseRow, ShortcutRow } from "types.slint";
-import { DbSliderRow } from "widgets.slint";
+import { DbSliderRow, FolderIcon } from "widgets.slint";
 import { Net, SourceIcon } from "net.slint";
 
 // Left navigation entry.
@@ -1550,6 +1550,204 @@ component TrustPanel inherits Rectangle {
     }
 }
 
+// The remote folder browser, over the add/edit dialog's own box: a breadcrumb,
+// "Subir un nivel", the folders (one click selects, two enter), and "Usar esta
+// carpeta". Rust fills it from `Net` (netview.rs).
+component RemoteBrowser inherits Rectangle {
+    background: Theme.bg-primary;
+    TouchArea {}
+
+    VerticalLayout {
+        Rectangle {
+            height: 40px;
+            background: Theme.bg-secondary;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 8px;
+                Text {
+                    text: @tr("Elegir carpeta remota");
+                    color: Theme.text-primary;
+                    font-size: Theme.font-body;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 32px;
+                    height: 24px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 3px;
+                    background: bx.has-hover ? Theme.bg-hover : transparent;
+                    Text {
+                        text: "×";
+                        color: bx.has-hover ? Theme.text-primary : Theme.text-secondary;
+                        font-size: Theme.font-small;
+                    }
+                    bx := TouchArea { clicked => { Net.browse-close(); } }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+
+        // Breadcrumb: every segment goes back to its folder.
+        Rectangle {
+            height: 32px;
+            clip: true;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: start;
+                for c[ci] in Net.browse-crumbs: HorizontalLayout {
+                    if ci > 0: Text {
+                        text: "›";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-body;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: ct.preferred-width + 10px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 3px;
+                        background: cta.has-hover ? Theme.bg-hover : transparent;
+                        ct := Text {
+                            text: c;
+                            color: ci == Net.browse-crumbs.length - 1 ? Theme.text-primary : Theme.accent;
+                            font-size: Theme.font-body;
+                            font-weight: ci == Net.browse-crumbs.length - 1 ? 600 : 400;
+                        }
+                        cta := TouchArea { clicked => { Net.browse-crumb(ci); } }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+
+        Rectangle {
+            height: 28px;
+            background: up.has-hover ? Theme.bg-hover : transparent;
+            opacity: Net.browse-path == "/" ? 0.4 : 1.0;
+            HorizontalLayout {
+                padding-left: 12px;
+                spacing: 8px;
+                Text {
+                    text: "▴";
+                    color: Theme.text-secondary;
+                    width: 16px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: @tr("Subir un nivel");
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-body;
+                    vertical-alignment: center;
+                }
+            }
+            up := TouchArea {
+                enabled: Net.browse-path != "/";
+                clicked => { Net.browse-up(); }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+
+        Rectangle {
+            vertical-stretch: 1;
+            if Net.browse-loading: Text {
+                text: @tr("Cargando…");
+                color: Theme.text-muted;
+                font-size: Theme.font-body;
+            }
+            if !Net.browse-loading && Net.browse-error != "": VerticalLayout {
+                alignment: center;
+                padding: 24px;
+                spacing: 10px;
+                Text {
+                    text: Net.browse-error;
+                    color: Theme.error-fg;
+                    font-size: Theme.font-body;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Push {
+                        label: @tr("Reintentar");
+                        clicked => { Net.browse-retry(); }
+                    }
+                }
+            }
+            if !Net.browse-loading && Net.browse-error == "" && Net.browse-folders.length == 0: Text {
+                text: @tr("No hay carpetas aquí");
+                color: Theme.text-muted;
+                font-size: Theme.font-body;
+            }
+            if !Net.browse-loading && Net.browse-error == "" && Net.browse-folders.length > 0: ListView {
+                for f[fi] in Net.browse-folders: Rectangle {
+                    height: 28px;
+                    background: fi == Net.browse-selected ? Theme.bg-selected
+                        : (ft.has-hover ? Theme.bg-hover : transparent);
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        Rectangle {
+                            width: 16px;
+                            FolderIcon {
+                                size: 14px;
+                                ink: fi == Net.browse-selected ? Theme.text-on-selected : Theme.text-secondary;
+                            }
+                        }
+                        Text {
+                            text: f;
+                            color: fi == Net.browse-selected ? Theme.text-on-selected : Theme.text-primary;
+                            font-size: Theme.font-body;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: "›";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-body;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ft := TouchArea {
+                        clicked => { Net.browse-selected = fi; }
+                        double-clicked => { Net.browse-enter(fi); }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Text {
+                text: Net.browse-selected >= 0 && Net.browse-selected < Net.browse-folders.length
+                    ? (Net.browse-path == "/" ? "/" : Net.browse-path + "/") + Net.browse-folders[Net.browse-selected]
+                    : Net.browse-path;
+                color: Theme.text-secondary;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Push {
+                label: @tr("Cancelar");
+                clicked => { Net.browse-close(); }
+            }
+            Push {
+                label: @tr("Usar esta carpeta");
+                primary: true;
+                enabled: !Net.browse-loading && Net.browse-error == "";
+                clicked => { Net.browse-use(); }
+            }
+        }
+    }
+}
+
 // Add or edit a network folder: a modal in the Ajustes style. Its fields live
 // in the `Net` global, so Rust reads them straight from there.
 export component NetSourceDialog inherits Rectangle {
@@ -1558,14 +1756,18 @@ export component NetSourceDialog inherits Rectangle {
     FocusScope {
         init => { self.focus(); }
         key-pressed(ev) => {
-            if (ev.text == Key.Escape) { Net.close-dialog(); return accept; }
+            if (ev.text == Key.Escape) {
+                if (Net.browsing) { Net.browse-close(); } else { Net.close-dialog(); }
+                return accept;
+            }
             reject
         }
     }
 
     Rectangle {
         width: min(620px, root.width - 48px);
-        height: min(body.preferred-height + 40px, root.height - 48px);
+        height: Net.browsing ? min(max(body.preferred-height + 40px, 480px), root.height - 48px)
+            : min(body.preferred-height + 40px, root.height - 48px);
         background: Theme.bg-primary;
         border-radius: 6px;
         border-width: 1px;
@@ -1657,12 +1859,12 @@ export component NetSourceDialog inherits Rectangle {
                             }
                         }
                         if !Net.sftp: FormRow {
-                            label: @tr("URL");
+                            label: @tr("Servidor");
                             label-width: 150px;
                             FormField {
                                 width: 340px;
                                 text <=> Net.url;
-                                placeholder: "https://nas.local:5006/música/vgm";
+                                placeholder: "https://nas.local:5006/dav/";
                                 edited => { Net.form-edited(); }
                             }
                         }
@@ -1750,14 +1952,37 @@ export component NetSourceDialog inherits Rectangle {
                                 height: 18px;
                             }
                         }
-                        if Net.sftp: FormRow {
+                        FormRow {
                             label: @tr("Carpeta remota");
                             label-width: 150px;
                             FormField {
-                                width: 340px;
+                                width: 236px;
                                 text <=> Net.folder;
-                                placeholder: "/srv/music";
-                                edited => { Net.form-edited(); }
+                                placeholder: Net.sftp ? "/srv/music" : "/music/vgm";
+                                edited => { Net.folder-edited(); }
+                            }
+                            Push {
+                                label: @tr("Explorar…");
+                                enabled: !Net.browse-loading;
+                                clicked => { Net.browse(); }
+                            }
+                        }
+                        if Net.root-note != "": HorizontalLayout {
+                            padding-left: 162px;
+                            spacing: 4px;
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: Net.root-note;
+                                    color: Theme.warning-fg;
+                                    font-size: Theme.font-small;
+                                    wrap: word-wrap;
+                                }
+                                Check {
+                                    label: @tr("Sí, el servidor entero");
+                                    checked: Net.root-confirmed;
+                                    toggled => { Net.root-confirmed = !Net.root-confirmed; }
+                                }
                             }
                         }
                         if !Net.sftp: HorizontalLayout {
@@ -1800,14 +2025,19 @@ export component NetSourceDialog inherits Rectangle {
                         Push {
                             label: Net.editing-id == "" ? @tr("Añadir") : @tr("Guardar");
                             primary: true;
-                            // Editing may keep the stored password, which a
-                            // test cannot use, so only adding waits for one.
-                            enabled: Net.editing-id != "" || Net.tested-ok;
+                            // Editing may keep the stored password, so only
+                            // adding waits for a test (or a browse).
+                            enabled: Net.can-save();
                             clicked => { Net.save(); }
                         }
                     }
                 }
             }
+        }
+
+        if Net.browsing: RemoteBrowser {
+            width: 100%;
+            height: 100%;
         }
     }
 }

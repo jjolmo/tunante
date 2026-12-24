@@ -2003,3 +2003,27 @@ msgstr "＋ Aggiungi una cartella di rete"
 
 msgid "Añadir una carpeta de red"
 msgstr "Aggiungi una cartella di rete"
+
+msgid "Elegir carpeta remota"
+msgstr "Scegli la cartella remota"
+
+msgid "Elige la carpeta remota"
+msgstr "Scegli la cartella remota"
+
+msgid "Explorar…"
+msgstr "Sfoglia…"
+
+msgid "No hay carpetas aquí"
+msgstr "Nessuna cartella qui"
+
+msgid "Servidor (https://…)"
+msgstr "Server (https://…)"
+
+msgid "Sí, el servidor entero"
+msgstr "Sì, l’intero server"
+
+msgid "Vas a añadir el servidor entero y todo lo que contiene. Se indexará todo."
+msgstr "Stai per aggiungere l’intero server e tutto ciò che contiene. Verrà indicizzato tutto."
+
+msgid "Vas a añadir el servidor entero: {} carpetas y todo lo que contienen. Se indexará todo."
+msgstr "Stai per aggiungere l’intero server: {} cartelle e tutto ciò che contengono. Verrà indicizzato tutto."

@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use tunante_core::db::Database;
-pub use tunante_helper::netops::{SourceForm, SourceSaved, SourceView, StateKind, TestResult};
+pub use tunante_helper::netops::{BrowseResult, SourceForm, SourceSaved, SourceView, StateKind, TestResult};
 
 use crate::netlink::{FileStatus, NetCache};
 
@@ -16,14 +16,22 @@ pub struct NetTick {
     /// Re-read the library (a refresh finished, or stubs are arriving).
     pub library_changed: bool,
     /// Source states, cache usage or file states changed: redraw source rows,
-    /// the "Red" column and the usage bar.
+    /// the "Red" column and the usage bar. At most once a second.
     pub sources_changed: bool,
+    /// Only a source's state chip changed: re-read the sources, no repaint.
+    pub states_changed: bool,
     /// A folder cover was downloaded: forget remembered art misses.
     pub art_changed: bool,
     /// Refreshes that ended: (source id, ok, Spanish message).
     pub indexed: Vec<(String, bool, String)>,
     /// The last "Probar conexión" answer, if one arrived.
     pub test: Option<TestResult>,
+    /// The remote folder browser's answers, oldest first.
+    pub browse: Vec<BrowseResult>,
+    /// Removals that finished: (source id, error).
+    pub removed: Vec<(String, Option<String>)>,
+    /// Held folders removed: (source id, tracks removed or the error).
+    pub held_removed: Vec<(String, Result<usize, String>)>,
 }
 
 /// Whether a library path is a network track or folder (no file manager, no
@@ -92,7 +100,7 @@ pub use stub::NetUi;
 
 #[cfg(feature = "net")]
 mod real {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::path::Path;
     use std::time::Duration;
 
@@ -106,10 +114,15 @@ mod real {
     const STARTUP_TICKS: u64 = 10;
     /// While a refresh runs, re-read the library this often so stubs appear.
     const LIBRARY_EVERY: u64 = 10;
+    /// Ticks between two full source syncs driven by the cache's dirty flag.
+    const SYNC_EVERY: u64 = 2;
 
     pub struct NetUi {
         ops: Option<NetOps>,
         ticks: Cell<u64>,
+        last_sync: Cell<u64>,
+        sync_pending: Cell<bool>,
+        last_states: RefCell<Vec<(String, String, StateKind)>>,
     }
 
     impl NetUi {
@@ -117,6 +130,9 @@ mod real {
             NetUi {
                 ops: net.map(|n| NetOps::new(n.clone(), dbfile, crate::probe_opts)),
                 ticks: Cell::new(0),
+                last_sync: Cell::new(0),
+                sync_pending: Cell::new(false),
+                last_states: RefCell::new(Vec::new()),
             }
         }
 
@@ -176,8 +192,21 @@ mod real {
             }
         }
 
-        pub fn confirm_remove_held(&self, db: &Database, id: &str) -> Result<usize, String> {
+        /// The answer arrives in [`NetTick::held_removed`].
+        pub fn confirm_remove_held(&self, db: &Database, id: &str) -> Result<(), String> {
             self.ops()?.confirm_remove_held(db, id)
+        }
+
+        /// List `dir` on the form's server; the answer arrives in [`NetTick::browse`].
+        pub fn start_browse(&self, form: SourceForm, dir: String) {
+            if let Some(o) = &self.ops {
+                o.start_browse(form, dir);
+            }
+        }
+
+        /// The dialog closed: drop the browser's connection.
+        pub fn close_browser(&self) {
+            netops::close_browser();
         }
 
         pub fn pin_track(&self, path: &str) {
@@ -278,12 +307,41 @@ mod real {
                         out.indexed.push((id, ok, message));
                     }
                     OpsEvent::Test(r) => out.test = Some(r),
+                    OpsEvent::Browse(r) => out.browse.push(r),
+                    OpsEvent::Removed { id, error } => {
+                        out.library_changed = true;
+                        out.sources_changed = true;
+                        out.removed.push((id, error));
+                    }
+                    OpsEvent::HeldRemoved { id, result } => {
+                        out.library_changed |= result.is_ok();
+                        out.sources_changed = true;
+                        out.held_removed.push((id, result));
+                    }
+                    OpsEvent::CacheCleared => out.sources_changed = true,
                 }
             }
+            // The rebuild runs on this thread, so one never overlaps the next.
             if o.any_refreshing() && t % LIBRARY_EVERY == 0 {
                 out.library_changed = true;
             }
-            out.sources_changed |= o.cache().take_dirty();
+            // The dirty flag is set constantly while indexing: a full sync at
+            // most every SYNC_EVERY ticks, a chip change at once.
+            if o.cache().take_dirty() {
+                self.sync_pending.set(true);
+            }
+            if self.sync_pending.get() && t.saturating_sub(self.last_sync.get()) >= SYNC_EVERY {
+                out.sources_changed = true;
+            }
+            let states = o.states();
+            if *self.last_states.borrow() != states {
+                *self.last_states.borrow_mut() = states;
+                out.states_changed = true;
+            }
+            if out.sources_changed {
+                self.sync_pending.set(false);
+                self.last_sync.set(t);
+            }
             out.art_changed = o.cache().take_art_dirty();
             out
         }
@@ -332,9 +390,11 @@ mod stub {
         pub fn start_test(&self, _: SourceForm) {}
         pub fn refresh_source(&self, _: &str) {}
         pub fn retry(&self, _: &str) {}
-        pub fn confirm_remove_held(&self, _: &Database, _: &str) -> Result<usize, String> {
+        pub fn confirm_remove_held(&self, _: &Database, _: &str) -> Result<(), String> {
             Err(unavailable())
         }
+        pub fn start_browse(&self, _: SourceForm, _: String) {}
+        pub fn close_browser(&self) {}
         pub fn pin_track(&self, _: &str) {}
         pub fn unpin_track(&self, _: &str) {}
         pub fn pin_folder(&self, _: &str) {}

@@ -64,7 +64,13 @@ data class NetSource(
 data class NetForm(
     val kind: String = "webdav",
     val name: String = "",
+    /** WebDAV: the server URL; the folder goes in [folder]. */
     val url: String = "",
+    /** SFTP: server and port. */
+    val host: String = "",
+    val port: String = "22",
+    /** The remote folder, both kinds: "/music/vgm". */
+    val folder: String = "",
     val username: String = "",
     val password: String = "",
     val remember: Boolean = true,
@@ -85,12 +91,24 @@ data class NetForm(
 
     /** Same server, user and credentials kind: an edit of only these needs no new test. */
     fun sameConnection(o: NetForm): Boolean =
-        kind == o.kind && url == o.url && username == o.username && auth == o.auth &&
+        kind == o.kind && serverUrl == o.serverUrl && username == o.username && auth == o.auth &&
             keyPath == o.keyPath && hostKey == o.hostKey && tlsPin == o.tlsPin &&
             allowPlainHttp == o.allowPlainHttp && secret.isEmpty()
 
+    /** What a test or a browse depends on: not the name, "Recordar" or the folder. */
+    fun connection(): NetForm = copy(name = "", remember = true, folder = "")
+
+    /** The server as `netops::SourceForm.url` takes it. */
+    val serverUrl: String get() = if (kind == "sftp") {
+        val h = host.trim().let { if (it.contains(':') && !it.startsWith("[")) "[$it]" else it }
+        "sftp://$h:${port.trim().ifEmpty { "22" }}"
+    } else url.trim()
+
+    val hasServer: Boolean get() = if (kind == "sftp") host.isNotBlank() else url.isNotBlank()
+
     fun json(): String = JSONObject()
-        .put("kind", kind).put("name", name).put("url", url).put("username", username)
+        .put("kind", kind).put("name", name).put("url", serverUrl).put("folder", normFolder(folder))
+        .put("username", username)
         .put("password", password).put("auth", if (usesKey) "key" else "password")
         .put("keyPath", if (usesKey) keyPath else "").put("passphrase", if (usesKey) passphrase else "")
         .put("allowPlainHttp", allowPlainHttp).put("hostKey", hostKey).put("tlsPin", tlsPin)
@@ -99,6 +117,15 @@ data class NetForm(
 
 /** The source a remote folder belongs to, for the offline banner. */
 data class NetHere(val id: String, val name: String, val state: String, val stateKind: String, val retryIn: Int)
+
+/** "/" or "/a/b"; blank stays "" (no folder chosen). */
+fun normFolder(s: String): String {
+    if (s.isBlank()) return ""
+    return "/" + s.trim().split('/').filter { it.isNotEmpty() && it != "." }.joinToString("/")
+}
+
+/** One listing of the remote folder browser: the folders, or why not. */
+data class NetBrowse(val dir: String, val folders: List<String>, val error: NetTest?)
 
 data class NetTest(
     val ok: Boolean,
@@ -163,8 +190,12 @@ class NetModel(private val ctx: Context) {
         if (id.isEmpty()) return NetForm()
         val f = JSONObject(NativeBridge.nativeNetSourceForm(id))
         if (!f.optBoolean("ok")) return NetForm()
+        val sftp = f.optString("kind") == "sftp"
         return NetForm(
-            kind = f.optString("kind"), name = f.optString("name"), url = f.optString("url"),
+            kind = f.optString("kind"), name = f.optString("name"),
+            url = if (sftp) "" else f.optString("url"),
+            host = if (sftp) f.optString("host") else "", port = f.optInt("port", 22).toString(),
+            folder = f.optString("folder"),
             username = f.optString("username"), remember = SecretStore.has(ctx, id),
             allowPlainHttp = f.optBoolean("allowPlainHttp"), hostKey = f.optString("hostKey"),
             tlsPin = f.optString("tlsPin"), auth = if (f.optString("auth") == "key") "key" else "password",
@@ -250,6 +281,7 @@ class NetModel(private val ctx: Context) {
         var indexed = false
         for (i in 0 until (events?.length() ?: 0)) {
             val e = events!!.getJSONObject(i)
+            if (e.optString("type") == "removed") indexed = true
             if (e.optString("type") == "indexed") {
                 indexed = true
                 val name = sources.firstOrNull { it.id == e.optString("id") }?.name ?: ""
@@ -277,6 +309,31 @@ class NetModel(private val ctx: Context) {
             )
             main.post { done(out) }
         }
+    }
+
+    /** List [dir] on the form's server, on a thread; [done] runs on the main thread. */
+    fun browse(form: NetForm, dir: String, done: (NetBrowse) -> Unit) {
+        thread(name = "net-browse") {
+            val r = JSONObject(NativeBridge.nativeNetBrowse(form.json(), dir))
+            val out = if (r.optBoolean("ok")) {
+                val a = r.optJSONArray("folders")
+                NetBrowse(r.optString("dir", dir), (0 until (a?.length() ?: 0)).map { a!!.getString(it) }, null)
+            } else {
+                NetBrowse(dir, emptyList(), NetTest(
+                    ok = false,
+                    message = r.optString("message", r.optString("error")),
+                    hostKey = if (r.isNull("hostKey")) "" else r.optString("hostKey"),
+                    tlsFingerprint = if (r.isNull("tlsFingerprint")) "" else r.optString("tlsFingerprint"),
+                    needsTrust = r.optBoolean("needsTrust"),
+                    changed = r.optBoolean("changed"),
+                ))
+            }
+            main.post { done(out) }
+        }
+    }
+
+    fun closeBrowser() {
+        thread(name = "net-browse-close") { NativeBridge.nativeNetBrowseClose() }
     }
 
     /** Null on success, else the error to show. */
@@ -488,21 +545,55 @@ fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
     var form by remember(editId) { mutableStateOf(original) }
     var testing by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<NetTest?>(null) }
-    // Añadir only for the exact form that passed the test.
+    // Añadir only for a server that passed a test or a browse.
     var passed by remember { mutableStateOf<NetForm?>(null) }
     var error by remember { mutableStateOf("") }
+    var browsing by remember { mutableStateOf(false) }
+    // The browse that asked for trust: "Confiar" goes back to it.
+    var trustDir by remember { mutableStateOf<String?>(null) }
+    var rootCount by remember { mutableStateOf<Int?>(null) }
+    var rootOk by remember { mutableStateOf(false) }
+
+    // Editing with the secret left empty: test and browse with the stored one.
+    fun probe(f: NetForm) = if (editing && f.secret.isEmpty()) f.withSecret(net.storedSecret(editId)) else f
 
     fun runTest(f: NetForm) {
         testing = true
         error = ""
-        // Editing with the secret left empty: test with the stored one.
-        val probe = if (editing && f.secret.isEmpty()) f.withSecret(net.storedSecret(editId)) else f
-        net.test(probe) { r ->
+        trustDir = null
+        net.test(probe(f)) { r ->
             testing = false
             result = r
             passed = if (r.ok) f else null
         }
     }
+
+    if (browsing) {
+        NetBrowser(
+            net = net,
+            form = probe(form),
+            start = normFolder(form.folder).let { if (it.isEmpty() || it.contains('~')) "/" else it },
+            onListed = { b ->
+                passed = form
+                if (b.dir == "/") rootCount = b.folders.size
+            },
+            onTrust = { dir, r ->
+                browsing = false
+                result = r
+                trustDir = dir
+            },
+            onUse = { dir ->
+                form = form.copy(folder = dir)
+                rootOk = false
+                browsing = false
+            },
+            onClose = { browsing = false },
+        )
+        return
+    }
+
+    val folder = normFolder(form.folder)
+    val wholeServer = folder == "/" && !(editing && normFolder(original.folder) == "/")
 
     Column(
         Modifier
@@ -516,7 +607,7 @@ fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
                 .fillMaxWidth()
                 .background(T.bgTertiary)
                 .heightIn(min = T.touchTarget)
-                .clickable(onClick = onClose)
+                .clickable { net.closeBrowser(); onClose() }
                 .padding(horizontal = T.gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -550,12 +641,24 @@ fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
                 }
             }
             Field(tr("Nombre"), form.name, tr("opcional")) { form = form.copy(name = it) }
-            Field(
-                tr("Dirección"),
-                form.url,
-                if (form.kind == "sftp") "sftp://servidor[:puerto]/carpeta" else "https://servidor/carpeta",
-                keyboard = KeyboardType.Uri,
-            ) { form = form.copy(url = it) }
+            if (form.kind == "sftp") {
+                Row(horizontalArrangement = Arrangement.spacedBy(T.gap)) {
+                    Box(Modifier.weight(3f)) {
+                        Field(tr("Servidor"), form.host, "casa-pi.local", keyboard = KeyboardType.Uri) {
+                            form = form.copy(host = it)
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        Field(tr("Puerto"), form.port, "22", keyboard = KeyboardType.Number) {
+                            form = form.copy(port = it)
+                        }
+                    }
+                }
+            } else {
+                Field(tr("Servidor"), form.url, "https://servidor/dav/", keyboard = KeyboardType.Uri) {
+                    form = form.copy(url = it)
+                }
+            }
             Field(tr("Usuario"), form.username, "") { form = form.copy(username = it) }
             // SFTP: password or private key. No SSH agent on Android.
             if (form.kind == "sftp") {
@@ -588,8 +691,35 @@ fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
             if (form.kind == "webdav") {
                 Toggle(tr("Permitir HTTP sin cifrar"), form.allowPlainHttp) { form = form.copy(allowPlainHttp = it) }
             }
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(T.gap)) {
+                Box(Modifier.weight(1f)) {
+                    Field(
+                        tr("Carpeta remota"),
+                        form.folder,
+                        if (form.kind == "sftp") "/srv/music" else "/music/vgm",
+                        keyboard = KeyboardType.Uri,
+                    ) { form = form.copy(folder = it); rootOk = false }
+                }
+                Box(Modifier.width(120.dp)) {
+                    Button(tr("Explorar…"), enabled = form.hasServer, primary = false) {
+                        error = ""
+                        browsing = true
+                    }
+                }
+            }
+            if (wholeServer) {
+                Label(
+                    rootCount?.let {
+                        tr("Vas a añadir el servidor entero: {} carpetas y todo lo que contienen. Se indexará todo.")
+                            .replace("{}", "$it")
+                    } ?: tr("Vas a añadir el servidor entero y todo lo que contiene. Se indexará todo."),
+                    T.warningFg,
+                    T.fontSmall,
+                )
+                Toggle(tr("Sí, el servidor entero"), rootOk) { rootOk = it }
+            }
 
-            Button(if (testing) tr("Probando…") else tr("Probar conexión"), enabled = !testing && form.url.isNotBlank()) {
+            Button(if (testing) tr("Probando…") else tr("Probar conexión"), enabled = !testing && form.hasServer) {
                 runTest(form)
             }
             result?.let { r ->
@@ -613,9 +743,16 @@ fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
                         )
                         Label(fp, T.textPrimary, T.fontSmall)
                         Button(tr("Confiar y continuar")) {
-                            // Trust on first use: the fingerprint goes into the form and is tested again.
+                            // Trust on first use: the fingerprint goes into the form, then the
+                            // test (or the browse that asked) runs again.
                             form = if (r.hostKey.isNotEmpty()) form.copy(hostKey = fp) else form.copy(tlsPin = fp)
-                            runTest(form)
+                            if (trustDir != null) {
+                                result = null
+                                trustDir = null
+                                browsing = true
+                            } else {
+                                runTest(form)
+                            }
                         }
                     }
                 }
@@ -624,15 +761,128 @@ fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
         }
         Rule()
         Row(Modifier.fillMaxWidth().padding(T.gap), horizontalArrangement = Arrangement.spacedBy(T.gap)) {
-            Box(Modifier.weight(1f)) { Button(tr("Cancelar"), primary = false, onClick = onClose) }
             Box(Modifier.weight(1f)) {
-                // An edit that leaves the connection alone (name, remember) needs no new test.
-                val ok = (passed != null && passed == form) || (editing && form.sameConnection(original))
+                Button(tr("Cancelar"), primary = false) { net.closeBrowser(); onClose() }
+            }
+            Box(Modifier.weight(1f)) {
+                // An edit that leaves the connection alone (name, remember, folder) needs no new test.
+                val connected = (passed != null && passed!!.connection() == form.connection()) ||
+                    (editing && form.sameConnection(original))
+                val ok = connected && folder.isNotEmpty() && (!wholeServer || rootOk)
                 Button(if (editing) tr("Guardar") else tr("Añadir"), enabled = ok) {
                     val err = if (editing) net.update(editId, form) else net.add(form)
-                    if (err == null) onClose() else error = err
+                    if (err == null) { net.closeBrowser(); onClose() } else error = err
                 }
             }
+        }
+    }
+}
+
+/** The remote folder browser: "Subir un nivel", the folders (tap opens), "Usar esta carpeta". */
+@Composable
+private fun NetBrowser(
+    net: NetModel,
+    form: NetForm,
+    start: String,
+    onListed: (NetBrowse) -> Unit,
+    onTrust: (String, NetTest) -> Unit,
+    onUse: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    var dir by remember { mutableStateOf(start) }
+    var folders by remember { mutableStateOf(emptyList<String>()) }
+    var loading by remember { mutableStateOf(true) }
+    var failure by remember { mutableStateOf("") }
+    // Bumped by "Reintentar" to list the same folder again.
+    var attempt by remember { mutableStateOf(0) }
+
+    androidx.compose.runtime.LaunchedEffect(dir, attempt) {
+        loading = true
+        failure = ""
+        val asked = dir
+        net.browse(form, asked) { b ->
+            if (b.dir != normFolder(dir).ifEmpty { "/" }) return@browse
+            loading = false
+            val e = b.error
+            when {
+                e == null -> { folders = b.folders; onListed(b) }
+                e.needsTrust -> onTrust(asked, e)
+                else -> { folders = emptyList(); failure = e.message }
+            }
+        }
+    }
+    val parent = dir.substringBeforeLast('/', "").ifEmpty { "/" }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(T.bgPrimary)
+            .pointerInput(Unit) { detectTapGestures {} }
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(T.bgTertiary)
+                .heightIn(min = T.touchTarget)
+                .clickable(onClick = onClose)
+                .padding(horizontal = T.gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Label("◂", T.accent, T.fontTitle)
+            Spacer(Modifier.width(T.gap))
+            Column {
+                Label(tr("Elegir carpeta remota"), T.textPrimary, T.fontBody, weight = FontWeight.SemiBold)
+                Label(dir, T.textMuted, T.fontSmall, maxLines = 1)
+            }
+        }
+        Rule()
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = T.touchTarget)
+                .clickable(enabled = dir != "/") { dir = parent }
+                .padding(horizontal = T.gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val ink = if (dir == "/") T.textMuted else T.textSecondary
+            Label("▴", ink, T.fontBody)
+            Spacer(Modifier.width(T.gap))
+            Label(tr("Subir un nivel"), ink, T.fontBody)
+        }
+        Rule()
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            when {
+                loading -> Box(Modifier.fillMaxWidth().padding(T.gap * 2), contentAlignment = Alignment.Center) {
+                    Label(tr("Cargando…"), T.textMuted, T.fontBody)
+                }
+                failure.isNotEmpty() -> Column(
+                    Modifier.fillMaxWidth().padding(T.gap * 2),
+                    verticalArrangement = Arrangement.spacedBy(T.gap),
+                ) {
+                    Label(failure, T.errorFg, T.fontBody)
+                    Button(tr("Reintentar"), primary = false) { attempt++ }
+                }
+                folders.isEmpty() -> Box(Modifier.fillMaxWidth().padding(T.gap * 2), contentAlignment = Alignment.Center) {
+                    Label(tr("No hay carpetas aquí"), T.textMuted, T.fontBody)
+                }
+                else -> for (f in folders) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = T.touchTarget)
+                            .clickable { dir = if (dir == "/") "/$f" else "$dir/$f" }
+                            .padding(horizontal = T.gap),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.weight(1f)) { Label(f, T.textPrimary, T.fontBody, maxLines = 1) }
+                        Label("›", T.textMuted, T.fontBody)
+                    }
+                }
+            }
+        }
+        Rule()
+        Box(Modifier.fillMaxWidth().padding(T.gap)) {
+            Button(tr("Usar esta carpeta"), enabled = !loading && failure.isEmpty()) { onUse(dir) }
         }
     }
 }

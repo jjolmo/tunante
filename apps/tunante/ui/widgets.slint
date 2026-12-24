@@ -2630,6 +2630,152 @@ export component LogSheet inherits Rectangle {
     }
 }
 
+// The phone's remote folder browser, in the first-run picker's shape: tap a
+// folder to open it, "Usar esta carpeta" takes the one on screen.
+component PhoneRemoteBrowser inherits Rectangle {
+    background: Theme.bg-primary;
+    TouchArea {}
+
+    VerticalLayout {
+        Rectangle {
+            height: 64px;
+            background: Theme.bg-secondary;
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: Theme.gap;
+                spacing: 4px;
+                Rectangle {
+                    width: Theme.touch-target;
+                    Text { text: "‹"; color: Theme.text-primary; font-size: 26px; }
+                    TouchArea { clicked => { Net.browse-close(); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: @tr("Elegir carpeta remota");
+                        color: Theme.text-primary;
+                        font-size: Theme.font-title;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: Net.browse-path;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: Theme.touch-target;
+            background: pup.has-hover ? Theme.bg-hover : transparent;
+            opacity: Net.browse-path == "/" ? 0.4 : 1.0;
+            HorizontalLayout {
+                padding-left: Theme.gap;
+                spacing: 8px;
+                Text { text: "▴"; color: Theme.text-secondary; width: 18px; vertical-alignment: center; }
+                Text {
+                    text: @tr("Subir un nivel");
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-body;
+                    vertical-alignment: center;
+                }
+            }
+            pup := TouchArea {
+                enabled: Net.browse-path != "/";
+                clicked => { Net.browse-up(); }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border; }
+
+        Rectangle {
+            vertical-stretch: 1;
+            if Net.browse-loading: Text {
+                text: @tr("Cargando…");
+                color: Theme.text-muted;
+                font-size: Theme.font-body;
+            }
+            if !Net.browse-loading && Net.browse-error != "": VerticalLayout {
+                alignment: center;
+                padding: Theme.gap * 1.5;
+                spacing: Theme.gap;
+                Text {
+                    text: Net.browse-error;
+                    color: Theme.error-fg;
+                    font-size: Theme.font-body;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 160px;
+                        height: Theme.touch-target - 8px;
+                        border-radius: Theme.radius;
+                        background: Theme.bg-tertiary;
+                        Text { text: @tr("Reintentar"); color: Theme.text-primary; font-size: Theme.font-body; }
+                        TouchArea { clicked => { Net.browse-retry(); } }
+                    }
+                }
+            }
+            if !Net.browse-loading && Net.browse-error == "" && Net.browse-folders.length == 0: Text {
+                text: @tr("No hay carpetas aquí");
+                color: Theme.text-muted;
+                font-size: Theme.font-body;
+            }
+            if !Net.browse-loading && Net.browse-error == "" && Net.browse-folders.length > 0: ListView {
+                mouse-drag-pan-enabled: true;
+                for f[fi] in Net.browse-folders: Rectangle {
+                    height: Theme.touch-target + 4px;
+                    background: pft.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: Theme.gap;
+                        padding-right: Theme.gap;
+                        spacing: 10px;
+                        Rectangle {
+                            width: 18px;
+                            FolderIcon { size: 16px; }
+                        }
+                        Text {
+                            text: f;
+                            color: Theme.text-primary;
+                            font-size: Theme.font-body;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text { text: "›"; color: Theme.text-muted; font-size: Theme.font-body; vertical-alignment: center; }
+                    }
+                    pft := TouchArea { clicked => { Net.browse-enter(fi); } }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 72px;
+            background: Theme.bg-secondary;
+            HorizontalLayout {
+                padding: Theme.gap;
+                Rectangle {
+                    border-radius: Theme.radius;
+                    background: !Net.browse-loading && Net.browse-error == "" ? Theme.accent : Theme.bg-tertiary;
+                    Text {
+                        text: @tr("Usar esta carpeta");
+                        color: !Net.browse-loading && Net.browse-error == "" ? #ffffff : Theme.text-muted;
+                        font-size: Theme.font-body;
+                    }
+                    TouchArea {
+                        enabled: !Net.browse-loading && Net.browse-error == "";
+                        clicked => { Net.browse-use(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Adding or editing a network folder on the phone: the desktop dialog's
 // fields as a full-screen sheet of EditFields. The state is the `Net` global.
 export component NetSourceSheet inherits Rectangle {
@@ -2686,7 +2832,7 @@ export component NetSourceSheet inherits Rectangle {
 
                 EditField { label: @tr("Nombre"); value <=> Net.name; }
                 if !Net.sftp: EditField {
-                    label: @tr("URL (https://…)");
+                    label: @tr("Servidor (https://…)");
                     value <=> Net.url;
                     edited => { Net.form-edited(); }
                 }
@@ -2740,10 +2886,37 @@ export component NetSourceSheet inherits Rectangle {
                     font-size: Theme.font-small;
                     wrap: word-wrap;
                 }
-                if Net.sftp: EditField {
-                    label: @tr("Carpeta remota");
-                    value <=> Net.folder;
-                    edited => { Net.form-edited(); }
+                HorizontalLayout {
+                    spacing: Theme.gap;
+                    EditField {
+                        horizontal-stretch: 1;
+                        label: @tr("Carpeta remota");
+                        value <=> Net.folder;
+                        edited => { Net.folder-edited(); }
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        Rectangle {
+                            width: exl.preferred-width + 2 * Theme.gap;
+                            height: Theme.touch-target - 8px;
+                            border-radius: Theme.radius;
+                            background: Theme.bg-tertiary;
+                            exl := Text { text: @tr("Explorar…"); color: Theme.text-primary; font-size: Theme.font-body; }
+                            TouchArea { clicked => { Net.browse(); } }
+                        }
+                    }
+                }
+                if Net.root-note != "": Text {
+                    text: Net.root-note;
+                    color: Theme.warning-fg;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
+                }
+                if Net.root-note != "": SettingRow {
+                    label: @tr("Sí, el servidor entero");
+                    value: Net.root-confirmed ? @tr("sí") : @tr("no");
+                    highlighted: Net.root-confirmed;
+                    clicked => { Net.root-confirmed = !Net.root-confirmed; }
                 }
                 if !Net.sftp: SettingRow {
                     label: @tr("Permitir HTTP sin cifrar");
@@ -2816,19 +2989,24 @@ export component NetSourceSheet inherits Rectangle {
                         height: Theme.touch-target - 4px;
                         border-radius: Theme.radius;
                         background: Theme.accent;
-                        opacity: Net.editing-id != "" || Net.tested-ok ? 1.0 : 0.4;
+                        opacity: Net.can-save() ? 1.0 : 0.4;
                         Text {
                             text: Net.editing-id == "" ? @tr("Añadir") : @tr("Guardar");
                             color: #ffffff;
                             font-size: Theme.font-body;
                         }
                         TouchArea {
-                            enabled: Net.editing-id != "" || Net.tested-ok;
+                            enabled: Net.can-save();
                             clicked => { Net.save(); }
                         }
                     }
                 }
             }
         }
+    }
+
+    if Net.browsing: PhoneRemoteBrowser {
+        width: 100%;
+        height: 100%;
     }
 }

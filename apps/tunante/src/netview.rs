@@ -14,7 +14,7 @@ use tunante_core::db::Database;
 use tunante_core::i18n::tr;
 
 use crate::netlink::{FileStatus, NetCache};
-use crate::netui::{self, NetUi, SourceForm, SourceView, StateKind, TestResult};
+use crate::netui::{self, BrowseResult, NetUi, SourceForm, SourceView, StateKind, TestResult};
 use crate::{AppWindow, ColumnChoice, Net, NetSource, PinnedRow, Scope, TableColumn, TableRow, TableState};
 
 thread_local! {
@@ -371,31 +371,60 @@ pub fn now_note(ui: &AppWindow, now_path: &str, loading: bool, progress: (u64, u
 
 // ------------------------------------------------------------------ the form
 
-/// What the dialog holds besides its fields: the accepted fingerprints, and
-/// the form the last test ran with.
+/// What the dialog holds besides its fields: the accepted fingerprints, the
+/// form the last test ran with, and the remote browser's place.
 #[derive(Default)]
 struct Dialog {
     host_key: String,
     tls_pin: String,
     tested: Option<SourceForm>,
+    /// The folder the source had when the dialog opened ("" while adding).
+    original_folder: String,
+    /// The form and folder the browser last asked for.
+    browse_form: Option<SourceForm>,
+    browse_dir: String,
+    /// Folders at the server root, once the browser has listed it.
+    root_count: Option<usize>,
+    /// The trust panel came from a browse: trusting reopens the browser.
+    trust_from_browse: bool,
+}
+
+/// "/" or "/a/b"; "" stays "" (no folder chosen).
+fn norm_folder(s: &str) -> String {
+    let s = s.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let segs: Vec<&str> = s.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
+    format!("/{}", segs.join("/"))
+}
+
+fn join_folder(dir: &str, name: &str) -> String {
+    if dir == "/" { format!("/{name}") } else { format!("{dir}/{name}") }
+}
+
+fn parent_folder(dir: &str) -> String {
+    match dir.rfind('/') {
+        Some(0) | None => "/".into(),
+        Some(i) => dir[..i].to_string(),
+    }
 }
 
 fn form_from_ui(g: &Net, d: &Dialog) -> SourceForm {
     let user = g.get_user().trim().to_string();
     let password = g.get_password().to_string();
+    let folder = norm_folder(&g.get_folder());
+    let source_id = g.get_editing_id().to_string();
     if g.get_sftp() {
         let port = g.get_port().trim().to_string();
-        let folder = g.get_folder().trim().to_string();
-        let folder = if folder.starts_with('/') { folder } else { format!("/{folder}") };
+        let host = g.get_host().trim().to_string();
+        let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host };
         SourceForm {
             kind: "sftp".into(),
             name: g.get_name().trim().to_string(),
-            url: format!(
-                "sftp://{}:{}{}",
-                g.get_host().trim(),
-                if port.is_empty() { "22" } else { port.as_str() },
-                folder
-            ),
+            url: format!("sftp://{host}:{}", if port.is_empty() { "22" } else { port.as_str() }),
+            folder,
+            source_id,
             username: user,
             password,
             remember: g.get_remember(),
@@ -415,6 +444,8 @@ fn form_from_ui(g: &Net, d: &Dialog) -> SourceForm {
             kind: "webdav".into(),
             name: g.get_name().trim().to_string(),
             url: g.get_url().trim().to_string(),
+            folder,
+            source_id,
             auth: if user.is_empty() && password.is_empty() { "none" } else { "password" }.into(),
             username: user,
             password,
@@ -440,28 +471,44 @@ fn form_to_ui(g: &Net, f: &SourceForm) {
         "agent" => 2,
         _ => 0,
     });
+    g.set_folder(f.folder.clone().into());
     if f.kind == "sftp" {
         g.set_url(SharedString::new());
-        // sftp://[user@]host[:port]/folder
+        // sftp://[user@]host[:port][/…]
         let rest = f.url.strip_prefix("sftp://").unwrap_or(&f.url);
-        let (hostport, folder) = match rest.find('/') {
-            Some(i) => (&rest[..i], &rest[i..]),
-            None => (rest, "/"),
-        };
+        let hostport = rest.split('/').next().unwrap_or(rest);
         let hostport = hostport.rsplit('@').next().unwrap_or(hostport);
         let (host, port) = match hostport.rsplit_once(':') {
-            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => (h, p),
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => (h, p),
             _ => (hostport, "22"),
         };
+        let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
         g.set_host(host.into());
         g.set_port(port.into());
-        g.set_folder(folder.into());
     } else {
         g.set_url(f.url.clone().into());
         g.set_host(SharedString::new());
         g.set_port("22".into());
-        g.set_folder(SharedString::new());
     }
+}
+
+/// The whole-server warning under the folder field: only for a folder that
+/// is the server root and was not already the source's.
+fn update_root_note(g: &Net, d: &Dialog) {
+    let folder = norm_folder(&g.get_folder());
+    let root = folder == "/" && !(g.get_editing_id() != "" && d.original_folder == "/");
+    let note = if !root {
+        String::new()
+    } else if let Some(n) = d.root_count {
+        tr("Vas a añadir el servidor entero: {} carpetas y todo lo que contienen. Se indexará todo.")
+            .replace("{}", &n.to_string())
+    } else {
+        tr("Vas a añadir el servidor entero y todo lo que contiene. Se indexará todo.")
+    };
+    if note.is_empty() || g.get_root_note().is_empty() {
+        g.set_root_confirmed(false);
+    }
+    g.set_root_note(note.into());
 }
 
 fn clear_test(g: &Net) {
@@ -516,9 +563,9 @@ pub fn apply_test(ui: &AppWindow, r: TestResult) {
     });
 }
 
-/// The fields a test depends on: the name and "Recordar" do not.
+/// The fields a test depends on: the name, "Recordar" and the folder do not.
 fn connection(f: &SourceForm) -> SourceForm {
-    SourceForm { name: String::new(), remember: false, ..f.clone() }
+    SourceForm { name: String::new(), remember: false, folder: String::new(), ..f.clone() }
 }
 
 fn url_host(url: &str) -> String {
@@ -537,11 +584,88 @@ fn start_test(g: &Net, netui: &NetUi) {
         let mut d = d.borrow_mut();
         let f = form_from_ui(g, &d);
         d.tested = Some(f.clone());
+        d.trust_from_browse = false;
         f
     });
     clear_test(g);
     g.set_testing(true);
     netui.start_test(form);
+}
+
+fn crumbs(g: &Net, dir: &str) -> Vec<SharedString> {
+    let root = if g.get_sftp() { g.get_host().trim().to_string() } else { url_host(&g.get_url()) };
+    std::iter::once(if root.is_empty() { "/".to_string() } else { root })
+        .chain(dir.split('/').filter(|s| !s.is_empty()).map(String::from))
+        .map(SharedString::from)
+        .collect()
+}
+
+/// Open (or move) the remote browser at `dir` and list it on a worker.
+fn start_browse(g: &Net, netui: &NetUi, dir: &str) {
+    let dir = norm_folder(dir);
+    let dir = if dir.is_empty() { "/".to_string() } else { dir };
+    let form = DIALOG.with(|d| {
+        let mut d = d.borrow_mut();
+        let f = form_from_ui(g, &d);
+        d.browse_form = Some(f.clone());
+        d.browse_dir = dir.clone();
+        f
+    });
+    g.set_dialog_error(SharedString::new());
+    g.set_browsing(true);
+    g.set_browse_loading(true);
+    g.set_browse_error(SharedString::new());
+    g.set_browse_selected(-1);
+    g.set_browse_path(dir.clone().into());
+    g.set_browse_crumbs(ModelRc::new(VecModel::from(crumbs(g, &dir))));
+    g.set_browse_folders(ModelRc::new(VecModel::<SharedString>::default()));
+    netui.start_browse(form, dir);
+}
+
+/// A browser answer. Ignored when it is not for the folder or form on screen.
+pub fn apply_browse(ui: &AppWindow, r: BrowseResult) {
+    let g = ui.global::<Net>();
+    let trust = DIALOG.with(|d| {
+        let mut d = d.borrow_mut();
+        let current = connection(&form_from_ui(&g, &d));
+        let asked = d.browse_form.as_ref().map(connection);
+        if !g.get_dialog_open() || !g.get_browsing() || r.dir != d.browse_dir || asked != Some(current) {
+            return None;
+        }
+        g.set_browse_loading(false);
+        match r.error {
+            Some(e) if e.needs_trust => {
+                // The trust panel lives in the form: show it there.
+                g.set_browsing(false);
+                d.tested = d.browse_form.clone();
+                d.trust_from_browse = true;
+                Some(e)
+            }
+            Some(e) => {
+                g.set_browse_error(e.message.into());
+                None
+            }
+            None => {
+                if r.dir == "/" {
+                    d.root_count = Some(r.folders.len());
+                }
+                // Listing the server vouches for the connection.
+                d.tested = d.browse_form.clone();
+                g.set_tested_ok(true);
+                g.set_test_failed(false);
+                g.set_trust_needed(false);
+                g.set_browse_folders(ModelRc::new(VecModel::from(
+                    r.folders.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+                )));
+                None
+            }
+        }
+    });
+    if let Some(e) = trust {
+        apply_test(ui, e);
+        // apply_test keeps the browse origin for "Confiar".
+        DIALOG.with(|d| d.borrow_mut().trust_from_browse = true);
+    }
 }
 
 fn open_dialog(g: &Net, netui: &NetUi, db: &Database, id: Option<&str>) {
@@ -557,6 +681,14 @@ fn open_dialog(g: &Net, netui: &NetUi, db: &Database, id: Option<&str>) {
     clear_test(g);
     form_to_ui(g, &form.clone().unwrap_or_default());
     g.set_editing_id(id.filter(|_| form.is_some()).unwrap_or_default().into());
+    g.set_browsing(false);
+    g.set_browse_loading(false);
+    DIALOG.with(|d| {
+        let mut d = d.borrow_mut();
+        d.original_folder = form.as_ref().map(|f| norm_folder(&f.folder)).unwrap_or_default();
+        g.set_root_note(SharedString::new());
+        update_root_note(g, &d);
+    });
     g.set_dialog_open(true);
 }
 
@@ -645,8 +777,10 @@ pub fn wire(ui: &AppWindow, ctx: Rc<Ctx>) {
             let Some(ui) = c.ui.upgrade() else { return };
             let g = ui.global::<Net>();
             g.set_dialog_open(false);
+            g.set_browsing(false);
             g.set_password(SharedString::new());
             g.set_passphrase(SharedString::new());
+            c.netui.close_browser();
         });
     }
     {
@@ -672,15 +806,22 @@ pub fn wire(ui: &AppWindow, ctx: Rc<Ctx>) {
             let Some(ui) = c.ui.upgrade() else { return };
             let g = ui.global::<Net>();
             let fp = g.get_trust_fp().to_string();
-            DIALOG.with(|d| {
+            let browse = DIALOG.with(|d| {
                 let mut d = d.borrow_mut();
                 if g.get_sftp() {
                     d.host_key = fp;
                 } else {
                     d.tls_pin = fp;
                 }
+                d.trust_from_browse.then(|| d.browse_dir.clone())
             });
-            start_test(&g, &c.netui);
+            match browse {
+                Some(dir) => {
+                    clear_test(&g);
+                    start_browse(&g, &c.netui, &dir);
+                }
+                None => start_test(&g, &c.netui),
+            }
         });
     }
     {
@@ -705,6 +846,87 @@ pub fn wire(ui: &AppWindow, ctx: Rc<Ctx>) {
     }
     {
         let c = ctx.clone();
+        g.on_folder_edited(move || {
+            let Some(ui) = c.ui.upgrade() else { return };
+            let g = ui.global::<Net>();
+            DIALOG.with(|d| update_root_note(&g, &d.borrow()));
+        });
+    }
+    {
+        let c = ctx.clone();
+        g.on_browse(move || {
+            let Some(ui) = c.ui.upgrade() else { return };
+            let g = ui.global::<Net>();
+            // Start where the field points, unless it is relative to the login folder.
+            let folder = norm_folder(&g.get_folder());
+            let dir = if folder.is_empty() || folder.contains('~') { "/".to_string() } else { folder };
+            start_browse(&g, &c.netui, &dir);
+        });
+    }
+    {
+        let c = ctx.clone();
+        g.on_browse_enter(move |i| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            let g = ui.global::<Net>();
+            let Some(name) = g.get_browse_folders().row_data(i.max(0) as usize) else { return };
+            let dir = DIALOG.with(|d| d.borrow().browse_dir.clone());
+            start_browse(&g, &c.netui, &join_folder(&dir, &name));
+        });
+    }
+    {
+        let c = ctx.clone();
+        g.on_browse_crumb(move |i| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            let g = ui.global::<Net>();
+            let dir = DIALOG.with(|d| d.borrow().browse_dir.clone());
+            let segs: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+            let n = (i.max(0) as usize).min(segs.len());
+            start_browse(&g, &c.netui, &format!("/{}", segs[..n].join("/")));
+        });
+    }
+    {
+        let c = ctx.clone();
+        g.on_browse_up(move || {
+            let Some(ui) = c.ui.upgrade() else { return };
+            let g = ui.global::<Net>();
+            let dir = DIALOG.with(|d| d.borrow().browse_dir.clone());
+            start_browse(&g, &c.netui, &parent_folder(&dir));
+        });
+    }
+    {
+        let c = ctx.clone();
+        g.on_browse_retry(move || {
+            let Some(ui) = c.ui.upgrade() else { return };
+            let g = ui.global::<Net>();
+            let dir = DIALOG.with(|d| d.borrow().browse_dir.clone());
+            start_browse(&g, &c.netui, &dir);
+        });
+    }
+    {
+        let c = ctx.clone();
+        g.on_browse_use(move || {
+            let Some(ui) = c.ui.upgrade() else { return };
+            let g = ui.global::<Net>();
+            let dir = DIALOG.with(|d| d.borrow().browse_dir.clone());
+            let sel = g.get_browse_selected();
+            let folder = match (sel >= 0).then(|| g.get_browse_folders().row_data(sel as usize)).flatten() {
+                Some(name) => join_folder(&dir, &name),
+                None => dir,
+            };
+            g.set_folder(folder.into());
+            g.set_browsing(false);
+            DIALOG.with(|d| update_root_note(&g, &d.borrow()));
+        });
+    }
+    {
+        let c = ctx.clone();
+        g.on_browse_close(move || {
+            let Some(ui) = c.ui.upgrade() else { return };
+            ui.global::<Net>().set_browsing(false);
+        });
+    }
+    {
+        let c = ctx.clone();
         g.on_save(move || {
             let Some(ui) = c.ui.upgrade() else { return };
             let g = ui.global::<Net>();
@@ -718,6 +940,8 @@ pub fn wire(ui: &AppWindow, ctx: Rc<Ctx>) {
             match result {
                 Ok(_) => {
                     g.set_dialog_open(false);
+                    g.set_browsing(false);
+                    c.netui.close_browser();
                     g.set_password(SharedString::new());
                     g.set_passphrase(SharedString::new());
                     if id.is_empty() {
@@ -785,12 +1009,9 @@ pub fn wire(ui: &AppWindow, ctx: Rc<Ctx>) {
         let c = ctx.clone();
         g.on_confirm_held(move |id| {
             let Some(ui) = c.ui.upgrade() else { return };
-            match c.netui.confirm_remove_held(&c.db, &source_id(&id)) {
-                Ok(_) => {
-                    sync(&ui, &c.db, &c.netui);
-                    c.library_dirty.store(true, Ordering::Relaxed);
-                }
-                Err(e) => ui.set_error_toast(e.into()),
+            // The rows go on a worker; `tick` resyncs when it is done.
+            if let Err(e) = c.netui.confirm_remove_held(&c.db, &source_id(&id)) {
+                ui.set_error_toast(e.into());
             }
         });
     }
@@ -907,6 +1128,28 @@ pub fn tick(ui: &AppWindow, ctx: &Ctx, t: &netui::NetTick, scope: Option<&str>) 
     if let Some(r) = &t.test {
         apply_test(ui, r.clone());
     }
+    for r in &t.browse {
+        apply_browse(ui, r.clone());
+    }
+    for (id, error) in &t.removed {
+        match error {
+            Some(e) => {
+                ui.set_error_toast(e.clone().into());
+                ui.set_error_toast_age(0);
+            }
+            None => log::info!("red: {id} quitada"),
+        }
+        ctx.sources_moved(ui);
+    }
+    for (_, result) in &t.held_removed {
+        match result {
+            Ok(_) => ctx.library_dirty.store(true, Ordering::Relaxed),
+            Err(e) => {
+                ui.set_error_toast(e.clone().into());
+                ui.set_error_toast_age(0);
+            }
+        }
+    }
     KEY_RX.with(|k| {
         if let Some(rx) = k.borrow().as_ref() {
             while let Ok(p) = rx.try_recv() {
@@ -919,6 +1162,8 @@ pub fn tick(ui: &AppWindow, ctx: &Ctx, t: &netui::NetTick, scope: Option<&str>) 
     if t.sources_changed {
         sync(ui, &ctx.db, &ctx.netui);
         ctx.repaint_rows();
+    } else if t.states_changed {
+        sync(ui, &ctx.db, &ctx.netui);
     }
     // A failed refresh says why, unless the offline banner already does.
     for (id, ok, message) in &t.indexed {

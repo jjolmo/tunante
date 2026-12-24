@@ -119,7 +119,7 @@ IDENTICAL_OK = {
     # everywhere; English "error"; French "Libre"; Italian and Portuguese
     # "Agente SSH"; and Portuguese, which spells the rest exactly as Spanish.
     "URL", "URL (https://…)", "error", "error: {}", "Error: {}", "Libre",
-    "Agente SSH", "1 hora", "6 horas", "{} horas", "Editar", "Servidor",
+    "Agente SSH", "1 hora", "6 horas", "{} horas", "Editar", "Servidor", "Servidor (https://…)",
     "conectado", "conectando…", "indexando…", "nunca", "opcional", "{} de {}",
 }
 

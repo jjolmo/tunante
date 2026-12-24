@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS net_sources (
   dir_etags_propagate INTEGER NOT NULL DEFAULT 0,
   mirror_root TEXT NOT NULL UNIQUE,
   last_ok_at INTEGER,
-  last_error TEXT
+  last_error TEXT,
+  server_url TEXT
 );
 CREATE TABLE IF NOT EXISTS net_dirs (
   source_id TEXT NOT NULL REFERENCES net_sources(id) ON DELETE CASCADE,
@@ -91,6 +92,15 @@ pub struct NetSourceRow {
     pub mirror_root: String,
     pub last_ok_at: Option<i64>,
     pub last_error: Option<String>,
+    /// WebDAV: the server part of `url` as the user typed it, so the edit
+    /// form can split it into server and folder again.
+    pub server_url: Option<String>,
+}
+
+/// Columns added after the first release of these tables. Each fails
+/// harmlessly once the column exists.
+pub(super) fn migrate(conn: &rusqlite::Connection) {
+    let _ = conn.execute_batch("ALTER TABLE net_sources ADD COLUMN server_url TEXT;");
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -124,7 +134,7 @@ pub struct NetFileRow {
 }
 
 const SOURCE_COLS: &str = "id, name, kind, url, username, auth, key_path, secret_ref, host_key, \
-    tls_pin, allow_plain_http, dir_etags_propagate, mirror_root, last_ok_at, last_error";
+    tls_pin, allow_plain_http, dir_etags_propagate, mirror_root, last_ok_at, last_error, server_url";
 const FILE_COLS: &str = "path, source_id, remote_path, size, mtime, etag, cached, cached_size, \
     cached_etag, cached_mtime, role, pinned, needs_full_probe, probe_failed_stamp, last_used_at";
 const DIR_COLS: &str = "source_id, remote_dir, mirror_dir, etag, total_size, whole_dir, empty_listings";
@@ -146,6 +156,7 @@ fn source_row(r: &Row) -> rusqlite::Result<NetSourceRow> {
         mirror_root: r.get(12)?,
         last_ok_at: r.get(13)?,
         last_error: r.get(14)?,
+        server_url: r.get(15)?,
     })
 }
 
@@ -207,17 +218,18 @@ impl Database {
     pub fn upsert_net_source(&self, s: &NetSourceRow) -> Result<(), DbError> {
         self.conn.execute(
             &format!(
-                "INSERT INTO net_sources ({SOURCE_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+                "INSERT INTO net_sources ({SOURCE_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
                  ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, url=excluded.url,
                    username=excluded.username, auth=excluded.auth, key_path=excluded.key_path,
                    secret_ref=excluded.secret_ref, host_key=excluded.host_key, tls_pin=excluded.tls_pin,
                    allow_plain_http=excluded.allow_plain_http, dir_etags_propagate=excluded.dir_etags_propagate,
-                   last_ok_at=excluded.last_ok_at, last_error=excluded.last_error"
+                   last_ok_at=excluded.last_ok_at, last_error=excluded.last_error,
+                   server_url=excluded.server_url"
             ),
             params![
                 s.id, s.name, s.kind, s.url, s.username, s.auth, s.key_path, s.secret_ref, s.host_key,
                 s.tls_pin, s.allow_plain_http, s.dir_etags_propagate, s.mirror_root, s.last_ok_at,
-                s.last_error
+                s.last_error, s.server_url
             ],
         )?;
         Ok(())

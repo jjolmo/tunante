@@ -124,3 +124,65 @@ pub fn connect(cfg: &SourceConfig, secret: Option<&str>) -> Result<Box<dyn Remot
         Kind::Sftp => Ok(Box::new(crate::sftp::Sftp::connect(cfg, secret)?)),
     }
 }
+
+/// Everything but RFC 3986 unreserved characters is escaped in a segment.
+const SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// A remote folder spelled one way: "/" or "/a/b", no empty or "." segments.
+pub fn normalize_folder(folder: &str) -> String {
+    let segs: Vec<&str> = folder
+        .trim()
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    format!("/{}", segs.join("/"))
+}
+
+fn encode_folder(folder: &str) -> String {
+    let mut out = String::new();
+    for seg in normalize_folder(folder).split('/').filter(|s| !s.is_empty()) {
+        out.push('/');
+        out.extend(percent_encoding::utf8_percent_encode(seg, SEGMENT));
+    }
+    out
+}
+
+/// The WebDAV collection URL of `folder` (decoded) under `server`. The root
+/// gives back `server` as typed.
+pub fn webdav_url(server: &str, folder: &str) -> String {
+    let server = server.trim();
+    let tail = encode_folder(folder);
+    if tail.is_empty() {
+        return server.to_string();
+    }
+    format!("{}{tail}", server.trim_end_matches('/'))
+}
+
+/// The decoded folder of `url` below `server`, when it lies under it.
+pub fn webdav_folder(server: &str, url: &str) -> Option<String> {
+    let base = server.trim().trim_end_matches('/');
+    let rest = url.trim().strip_prefix(base)?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    Some(normalize_folder(
+        &percent_encoding::percent_decode_str(rest).decode_utf8_lossy(),
+    ))
+}
+
+/// `sftp://host:port/folder`, the folder percent-encoded.
+pub fn sftp_url(host: &str, port: u16, folder: &str) -> String {
+    let host = host.trim();
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let tail = encode_folder(folder);
+    format!("sftp://{host}:{port}{}", if tail.is_empty() { "/" } else { &tail })
+}

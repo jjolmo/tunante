@@ -27,12 +27,22 @@ export global Net {
     in-out property <string> editing-id;
     in-out property <bool> sftp;
     in-out property <string> name;
-    /// WebDAV: the full URL, path included.
+    /// WebDAV: the server URL; the folder goes in `folder`.
     in-out property <string> url;
-    /// SFTP: server, port and remote folder.
+    /// SFTP: server and port.
     in-out property <string> host;
     in-out property <string> port: "22";
+    /// The remote folder, both kinds: "/música/vgm".
     in-out property <string> folder;
+    /// The folder is the whole server: this warning, and "Añadir" waits for
+    /// `root-confirmed`. "" otherwise.
+    in property <string> root-note;
+    in-out property <bool> root-confirmed;
+    /// "Añadir"/"Guardar" may be pressed.
+    pure public function can-save() -> bool {
+        (self.editing-id != "" || self.tested-ok) && self.folder != ""
+            && (self.root-note == "" || self.root-confirmed)
+    }
     in-out property <string> user;
     in-out property <string> password;
     in-out property <bool> remember: true;
@@ -63,6 +73,26 @@ export global Net {
     callback save();
     callback close-dialog();
     callback pick-key();
+    /// The folder field was typed in.
+    callback folder-edited();
+
+    // --- Remote folder browser -----------------------------------------
+    in-out property <bool> browsing;
+    /// Breadcrumb: the server's name first, then each folder.
+    in property <[string]> browse-crumbs;
+    in property <[string]> browse-folders;
+    in property <string> browse-path;
+    in property <bool> browse-loading;
+    in property <string> browse-error;
+    /// The folder row picked with one click; -1 for none.
+    in-out property <int> browse-selected: -1;
+    callback browse();
+    callback browse-enter(int);
+    callback browse-crumb(int);
+    callback browse-up();
+    callback browse-retry();
+    callback browse-use();
+    callback browse-close();
 
     // --- Per source ----------------------------------------------------
     callback refresh(string);

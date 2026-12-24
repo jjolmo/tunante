@@ -79,6 +79,8 @@ fn form_from(raw: &str) -> Result<SourceForm, String> {
         kind: s("kind"),
         name: s("name"),
         url: s("url"),
+        folder: s("folder"),
+        source_id: s("sourceId"),
         username: s("username"),
         password: s("password"),
         // Never durable from Rust on Android: Kotlin keeps it.
@@ -155,6 +157,34 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetTest(
     reply(&env, out)
 }
 
+/// The child folders of `dir` on the form's server:
+/// `{ok:true, dir, folders:[…]}`, or a failed test's shape with `ok:false`.
+/// Blocking: call it from a thread.
+#[no_mangle]
+pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetBrowse(
+    mut env: JNIEnv,
+    _class: JClass,
+    form: JString,
+    dir: JString,
+) -> jni::sys::jstring {
+    let out = (|| -> Result<String, String> {
+        let form = form_from(&jstring_to_string(&mut env, &form)?)?;
+        let dir = tunante_net::source::normalize_folder(&jstring_to_string(&mut env, &dir)?);
+        Ok(match netops::browse_full(&form, &dir) {
+            Ok(folders) => json!({ "ok": true, "dir": dir, "folders": folders }).to_string(),
+            Err(r) => test_json(&r).to_string(),
+        })
+    })()
+    .unwrap_or_else(fail);
+    reply(&env, out)
+}
+
+/// The browser closed: drop its connection.
+#[no_mangle]
+pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetBrowseClose(_env: JNIEnv, _class: JClass) {
+    netops::close_browser();
+}
+
 /// Add a source and start indexing it: `{ok, id}`. The secret stays in
 /// memory; Kotlin stores it if the user asked to remember it.
 #[no_mangle]
@@ -205,8 +235,11 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetSourceForm
         let id = jstring_to_string(&mut env, &id)?;
         with_ops_db!("nativeNetSourceForm", |ops, db| {
             let f = ops.source_form(db, &id).ok_or("no such source")?;
+            let sftp = tunante_net::source::parse_sftp_url(&f.url);
             Ok(json!({
-                "ok": true, "kind": f.kind, "name": f.name, "url": f.url,
+                "ok": true, "kind": f.kind, "name": f.name, "url": f.url, "folder": f.folder,
+                "host": sftp.as_ref().map(|u| u.host.clone()).unwrap_or_default(),
+                "port": sftp.as_ref().map(|u| u.port).unwrap_or(22),
                 "username": f.username, "auth": f.auth, "keyPath": f.key_path, "hostKey": f.host_key,
                 "tlsPin": f.tls_pin, "allowPlainHttp": f.allow_plain_http,
             })
@@ -502,6 +535,14 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetTick(
                         v["type"] = Value::from("test");
                         v
                     }
+                    netops::OpsEvent::Browse(r) => json!({ "type": "browse", "dir": r.dir }),
+                    netops::OpsEvent::Removed { id, error } => {
+                        json!({ "type": "removed", "id": id, "error": error })
+                    }
+                    netops::OpsEvent::HeldRemoved { id, result } => {
+                        json!({ "type": "held", "id": id, "ok": result.is_ok(), "error": result.err() })
+                    }
+                    netops::OpsEvent::CacheCleared => json!({ "type": "cleared" }),
                 })
                 .collect();
             let dirty = ops.cache().take_dirty() || !events.is_empty();

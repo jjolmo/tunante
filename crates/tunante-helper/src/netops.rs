@@ -11,7 +11,14 @@ pub struct SourceForm {
     /// "webdav" | "sftp"
     pub kind: String,
     pub name: String,
+    /// The server: WebDAV `https://host/dav/`, SFTP `sftp://host:port`. With
+    /// `folder` empty it is taken as the whole source URL.
     pub url: String,
+    /// The remote folder on that server, decoded: "/música/vgm".
+    pub folder: String,
+    /// Editing: an empty secret falls back to this source's stored one for
+    /// tests and browsing.
+    pub source_id: String,
     pub username: String,
     /// WebDAV or SFTP password. On edit, empty keeps the stored one.
     pub password: String,
@@ -87,12 +94,30 @@ pub struct SourceSaved {
     pub secret_in_file: bool,
 }
 
+/// One answer of the remote folder browser.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowseResult {
+    /// The folder listed, normalized: "/" or "/música/vgm".
+    pub dir: String,
+    /// Child folder names, sorted case-insensitively.
+    pub folders: Vec<String>,
+    /// Set on failure; carries the trust fields like a test does.
+    pub error: Option<TestResult>,
+}
+
 /// What finished on a worker since the last [`NetOps::drain`].
 #[derive(Debug, Clone)]
 pub enum OpsEvent {
     /// A refresh ended. `message` is a Spanish summary or the error.
     Indexed { id: String, ok: bool, message: String },
     Test(TestResult),
+    Browse(BrowseResult),
+    /// A source finished being removed (`error` if the database refused).
+    Removed { id: String, error: Option<String> },
+    /// Held folders were removed: how many tracks went, or the error.
+    HeldRemoved { id: String, result: Result<usize, String> },
+    /// A cache clear finished.
+    CacheCleared,
 }
 
 #[cfg(feature = "net")]
@@ -100,7 +125,7 @@ pub use imp::*;
 
 #[cfg(feature = "net")]
 mod imp {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex, MutexGuard};
@@ -111,8 +136,8 @@ mod imp {
     use tunante_core::i18n::tr;
     use tunante_net::cache::{ConnState, NetCache};
     use tunante_net::secrets::{self, StoredIn};
-    use tunante_net::source::parse_sftp_url;
-    use tunante_net::{Auth, Kind, NetError, SourceConfig};
+    use tunante_net::source::{normalize_folder, parse_sftp_url, sftp_url, webdav_folder, webdav_url};
+    use tunante_net::{Auth, Kind, NetError, RemoteFs, SourceConfig};
 
     use super::*;
     use crate::scan_remote::{self, EMPTY_ROOT};
@@ -120,6 +145,10 @@ mod imp {
 
     /// A failed or offline attempt is not retried by the timer before this.
     const RETRY_GAP: Duration = Duration::from_secs(60);
+    /// A source's track count is recounted at most this often.
+    const COUNT_EVERY: Duration = Duration::from_secs(10);
+    /// How long a removal waits for the source's refresh to notice its cancel.
+    const REMOVE_WAIT: Duration = Duration::from_secs(120);
 
     trait LockExt<T> {
         fn lock_(&self) -> MutexGuard<'_, T>;
@@ -137,6 +166,10 @@ mod imp {
         held: HashMap<String, Vec<HeldView>>,
         last_try: HashMap<String, Instant>,
         last_done: HashMap<String, Instant>,
+        /// Being removed on a worker: hidden from every list already.
+        removing: HashSet<String>,
+        /// (track count, when counted) per source.
+        counts: HashMap<String, (i64, Instant)>,
     }
 
     /// Cheap to clone; every clone is the same controller.
@@ -178,6 +211,7 @@ mod imp {
         // ------------------------------------------------------------ sources
 
         pub fn add_source(&self, db: &Database, form: &SourceForm) -> Result<SourceSaved, String> {
+            require_folder(form)?;
             let (cfg, secret) = form_config(form)?;
             let id = uuid::Uuid::new_v4().to_string();
             let mirror_root = self.cache.mirror_root_for(&id);
@@ -197,6 +231,7 @@ mod imp {
                 tls_pin: cfg.tls_pin.clone(),
                 allow_plain_http: cfg.allow_plain_http,
                 mirror_root: mirror_root.clone(),
+                server_url: server_url(form, &cfg),
                 ..Default::default()
             };
             let saved = (|| -> Result<(), String> {
@@ -222,6 +257,7 @@ mod imp {
                 .net_source(id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| tr("Esa carpeta de red ya no existe"))?;
+            require_folder(form)?;
             let (cfg, secret) = form_config(form)?;
             // An empty password field on edit keeps whatever secret the source has.
             let keep_secret = secret.is_none() && needs_secret(cfg.auth);
@@ -245,6 +281,7 @@ mod imp {
                 host_key: cfg.host_key.clone(),
                 tls_pin: cfg.tls_pin.clone(),
                 allow_plain_http: cfg.allow_plain_http,
+                server_url: server_url(form, &cfg),
                 last_error: None,
                 ..old.clone()
             };
@@ -262,10 +299,13 @@ mod imp {
         /// The form to edit a source with; secrets are left empty.
         pub fn source_form(&self, db: &Database, id: &str) -> Option<SourceForm> {
             let r = db.net_source(id).ok().flatten()?;
+            let (url, folder) = split_source_url(&r.kind, &r.url, r.server_url.as_deref());
             Some(SourceForm {
                 kind: r.kind,
                 name: r.name,
-                url: r.url,
+                url,
+                folder,
+                source_id: id.to_string(),
                 username: r.username,
                 remember: r.secret_ref.is_some(),
                 auth: r.auth,
@@ -278,19 +318,43 @@ mod imp {
         }
 
         /// Removes the source, its tracks (no keep list), its secret and its
-        /// mirror directory.
-        pub fn remove_source(&self, db: &Database, id: &str) -> Result<(), String> {
-            let row = db.net_source(id).map_err(|e| e.to_string())?;
-            {
+        /// mirror directory. Returns at once: the source is hidden now, the
+        /// deletion runs on a worker after its refresh stops, and
+        /// [`OpsEvent::Removed`] reports the end.
+        pub fn remove_source(&self, _db: &Database, id: &str) -> Result<(), String> {
+            let running = {
                 let mut st = self.state.lock_();
-                if let Some(c) = st.running.remove(id) {
-                    c.store(true, Ordering::Relaxed);
+                if !st.removing.insert(id.to_string()) {
+                    return Ok(());
                 }
                 st.held.remove(id);
                 st.last_try.remove(id);
                 st.last_done.remove(id);
+                st.counts.remove(id);
+                st.running.get(id).cloned()
+            };
+            if let Some(c) = running {
+                c.store(true, Ordering::Relaxed);
             }
+            let ops = self.clone();
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                let error = ops.remove_now(&id).err();
+                ops.state.lock_().removing.remove(&id);
+                let _ = ops.tx.send(OpsEvent::Removed { id, error });
+            });
+            Ok(())
+        }
+
+        fn remove_now(&self, id: &str) -> Result<(), String> {
+            let start = Instant::now();
+            while self.is_refreshing(id) && start.elapsed() < REMOVE_WAIT {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let db = Database::new(&self.dbfile).map_err(|e| e.to_string())?;
+            let row = db.net_source(id).map_err(|e| e.to_string())?;
             db.delete_net_source(id).map_err(|e| e.to_string())?;
+            drop(db);
             secrets::delete(id);
             if let Some(row) = row {
                 let dir = PathBuf::from(&row.mirror_root);
@@ -303,19 +367,42 @@ mod imp {
             Ok(())
         }
 
+        /// Whether a source is being removed (already hidden from lists).
+        pub fn is_removing(&self, id: &str) -> bool {
+            self.state.lock_().removing.contains(id)
+        }
+
+        /// Track counts are cached per source ([`COUNT_EVERY`], or until a
+        /// refresh ends); the state lock is never held across the cache or
+        /// the database.
         pub fn list_sources(&self, db: &Database) -> Vec<SourceView> {
             let rows = db.net_sources().unwrap_or_default();
-            let st = self.state.lock_();
-            rows.into_iter()
+            let (removing, held, running, counts) = {
+                let st = self.state.lock_();
+                (st.removing.clone(), st.held.clone(), st.running.keys().cloned().collect::<HashSet<_>>(), st.counts.clone())
+            };
+            let now = Instant::now();
+            let mut fresh = Vec::new();
+            let out = rows
+                .into_iter()
+                .filter(|r| !removing.contains(&r.id))
                 .map(|r| {
                     let state = self.cache.state(&r.id);
                     let (state_text, state_kind) = state_words(&state);
-                    let held = st.held.get(&r.id).cloned().unwrap_or_default();
+                    let held = held.get(&r.id).cloned().unwrap_or_default();
+                    let track_count = match counts.get(&r.id) {
+                        Some((n, at)) if now.duration_since(*at) < COUNT_EVERY => *n,
+                        _ => {
+                            let n = db.count_tracks_under(&r.mirror_root).unwrap_or(0);
+                            fresh.push((r.id.clone(), n));
+                            n
+                        }
+                    };
                     SourceView {
                         held_text: held_words(&held),
                         held,
-                        refreshing: st.running.contains_key(&r.id),
-                        track_count: db.count_tracks_under(&r.mirror_root).unwrap_or(0),
+                        refreshing: running.contains(&r.id),
+                        track_count,
                         id: r.id,
                         name: r.name,
                         kind: r.kind,
@@ -325,7 +412,31 @@ mod imp {
                         mirror_root: r.mirror_root,
                     }
                 })
-                .collect()
+                .collect();
+            if !fresh.is_empty() {
+                let mut st = self.state.lock_();
+                for (id, n) in fresh {
+                    st.counts.insert(id, (n, now));
+                }
+            }
+            out
+        }
+
+        /// (id, state text, state kind) of every source, cheap: no database.
+        pub fn states(&self) -> Vec<(String, String, StateKind)> {
+            let removing = self.state.lock_().removing.clone();
+            let mut v: Vec<_> = self
+                .cache
+                .states()
+                .into_iter()
+                .filter(|(id, _)| !removing.contains(id))
+                .map(|(id, s)| {
+                    let (t, k) = state_words(&s);
+                    (id, t, k)
+                })
+                .collect();
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            v
         }
 
         // ------------------------------------------------------------ test
@@ -336,6 +447,20 @@ mod imp {
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 let _ = tx.send(OpsEvent::Test(test_connection(&form)));
+            });
+        }
+
+        /// List `dir` on the form's server, on a worker; the answer arrives
+        /// as [`OpsEvent::Browse`].
+        pub fn start_browse(&self, form: SourceForm, dir: String) {
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let dir = normalize_folder(&dir);
+                let r = match browse_full(&form, &dir) {
+                    Ok(folders) => BrowseResult { dir, folders, error: None },
+                    Err(e) => BrowseResult { dir, folders: Vec::new(), error: Some(e) },
+                };
+                let _ = tx.send(OpsEvent::Browse(r));
             });
         }
 
@@ -355,7 +480,7 @@ mod imp {
             let cancel = Arc::new(AtomicBool::new(false));
             {
                 let mut st = self.state.lock_();
-                if st.running.contains_key(id) {
+                if st.running.contains_key(id) || st.removing.contains(id) {
                     return;
                 }
                 st.running.insert(id.to_string(), cancel.clone());
@@ -374,10 +499,12 @@ mod imp {
                 if !cancel.load(Ordering::Relaxed) {
                     ops.cache.recompute_pins(&id);
                 }
+                let gone = !ops.cache.source_ids().contains(&id);
                 let (ok, message) = {
                     let mut st = ops.state.lock_();
                     st.running.remove(&id);
-                    if !ops.cache.source_ids().contains(&id) {
+                    st.counts.remove(&id);
+                    if gone || st.removing.contains(&id) {
                         // Removed while it ran.
                         return;
                     }
@@ -440,16 +567,17 @@ mod imp {
         pub fn tick(&self, interval: Option<Duration>) {
             self.cache.tick();
             let now = Instant::now();
+            let ids = self.cache.source_ids();
+            let states: HashMap<String, ConnState> =
+                ids.iter().map(|id| (id.clone(), self.cache.state(id))).collect();
             let due: Vec<String> = {
                 let st = self.state.lock_();
-                self.cache
-                    .source_ids()
-                    .into_iter()
+                ids.into_iter()
                     .filter(|id| {
-                        if st.running.contains_key(id) {
+                        if st.running.contains_key(id) || st.removing.contains(id) {
                             return false;
                         }
-                        let state = self.cache.state(id);
+                        let state = &states[id];
                         if matches!(state, ConnState::Error(_)) {
                             return false;
                         }
@@ -474,19 +602,31 @@ mod imp {
             self.state.lock_().held.get(id).cloned().unwrap_or_default()
         }
 
-        /// Remove every held folder of a source after the user confirmed.
-        pub fn confirm_remove_held(&self, db: &Database, id: &str) -> Result<usize, String> {
+        /// Remove every held folder of a source after the user confirmed. On
+        /// a worker with its own connection; [`OpsEvent::HeldRemoved`] reports.
+        pub fn confirm_remove_held(&self, _db: &Database, id: &str) -> Result<(), String> {
             if self.is_refreshing(id) {
                 return Err(tr("Espera a que termine la actualización"));
             }
             let dirs: Vec<String> = self.held_dirs(id).into_iter().map(|h| h.remote_dir).collect();
             if dirs.is_empty() {
-                return Ok(0);
+                return Ok(());
             }
-            let n = scan_remote::confirm_remove_dirs(db, id, &dirs)?;
-            self.state.lock_().held.remove(id);
-            self.cache.reload_index(id);
-            Ok(n)
+            let ops = self.clone();
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                let result = Database::new(&ops.dbfile)
+                    .map_err(|e| e.to_string())
+                    .and_then(|db| scan_remote::confirm_remove_dirs(&db, &id, &dirs));
+                if result.is_ok() {
+                    let mut st = ops.state.lock_();
+                    st.held.remove(&id);
+                    st.counts.remove(&id);
+                }
+                ops.cache.reload_index(&id);
+                let _ = ops.tx.send(OpsEvent::HeldRemoved { id, result });
+            });
+            Ok(())
         }
 
         // ------------------------------------------------------------ pins
@@ -538,12 +678,23 @@ mod imp {
             }
         }
 
+        /// On a worker; [`OpsEvent::CacheCleared`] reports the end.
         pub fn clear_cache(&self) {
-            self.cache.clear();
+            let ops = self.clone();
+            std::thread::spawn(move || {
+                ops.cache.clear();
+                let _ = ops.tx.send(OpsEvent::CacheCleared);
+            });
         }
 
+        /// On a worker; [`OpsEvent::CacheCleared`] reports the end.
         pub fn clear_source_cache(&self, id: &str) {
-            self.cache.clear_source(id);
+            let ops = self.clone();
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                ops.cache.clear_source(&id);
+                let _ = ops.tx.send(OpsEvent::CacheCleared);
+            });
         }
 
         /// (cached bytes, of which pinned, cap bytes; 0 = no cap).
@@ -580,6 +731,7 @@ mod imp {
             Ok(v) => v,
             Err(message) => return TestResult { message, ..Default::default() },
         };
+        let secret = secret.or_else(|| stored_secret(form, cfg.auth));
         let result = tunante_net::connect(&cfg, secret.as_deref()).and_then(|fs| {
             fs.ping()?;
             fs.list("")
@@ -597,27 +749,88 @@ mod imp {
                     ..Default::default()
                 }
             }
-            Err(e) => {
-                let mut r = TestResult { message: error_words(&e), ..Default::default() };
-                match e {
-                    NetError::HostKeyUnknown { fingerprint } => {
-                        r.host_key_fingerprint = Some(fingerprint);
-                        r.needs_trust = true;
-                    }
-                    NetError::HostKeyMismatch { got, .. } => {
-                        r.host_key_fingerprint = Some(got);
-                        r.needs_trust = true;
-                        r.changed = true;
-                    }
-                    NetError::Tls { fingerprint: Some(fp), .. } => {
-                        r.changed = cfg.tls_pin.is_some();
-                        r.tls_fingerprint = Some(fp);
-                        r.needs_trust = true;
-                    }
-                    _ => {}
-                }
-                r
+            Err(e) => failure(e, &cfg),
+        }
+    }
+
+    /// A failed connection as the dialog shows it, trust fields included.
+    fn failure(e: NetError, cfg: &SourceConfig) -> TestResult {
+        let mut r = TestResult { message: error_words(&e), ..Default::default() };
+        match e {
+            NetError::HostKeyUnknown { fingerprint } => {
+                r.host_key_fingerprint = Some(fingerprint);
+                r.needs_trust = true;
             }
+            NetError::HostKeyMismatch { got, .. } => {
+                r.host_key_fingerprint = Some(got);
+                r.needs_trust = true;
+                r.changed = true;
+            }
+            NetError::Tls { fingerprint: Some(fp), .. } => {
+                r.changed = cfg.tls_pin.is_some();
+                r.tls_fingerprint = Some(fp);
+                r.needs_trust = true;
+            }
+            _ => {}
+        }
+        r
+    }
+
+    /// The browser's one connection, kept while it is used with the same
+    /// server and credentials.
+    type Browser = (SourceConfig, Option<String>, Arc<dyn RemoteFs>);
+    static BROWSER: Mutex<Option<Browser>> = Mutex::new(None);
+
+    /// The child folders of `dir` ("/" is the server root) on the form's
+    /// server, sorted case-insensitively. Blocking.
+    pub fn browse(form: &SourceForm, dir: &str) -> Result<Vec<String>, String> {
+        browse_full(form, &normalize_folder(dir)).map_err(|r| r.message)
+    }
+
+    /// [`browse`] with the trust fields of a failure, for the dialogs.
+    pub fn browse_full(form: &SourceForm, dir: &str) -> Result<Vec<String>, TestResult> {
+        let fail = |message: String| TestResult { message, ..Default::default() };
+        let (cfg, secret) = server_config(form).map_err(fail)?;
+        let secret = secret.or_else(|| stored_secret(form, cfg.auth));
+        // Never held across the network: the UI thread takes it to close.
+        let cached = match BROWSER.lock_().as_ref() {
+            Some((c, s, fs)) if *c == cfg && *s == secret => Some(fs.clone()),
+            _ => None,
+        };
+        let fs = match cached {
+            Some(fs) => fs,
+            None => {
+                let fs: Arc<dyn RemoteFs> =
+                    Arc::from(tunante_net::connect(&cfg, secret.as_deref()).map_err(|e| failure(e, &cfg))?);
+                let old = BROWSER.lock_().replace((cfg.clone(), secret.clone(), fs.clone()));
+                drop(old);
+                fs
+            }
+        };
+        match fs.list(normalize_folder(dir).trim_start_matches('/')) {
+            Ok(entries) => {
+                let mut names: Vec<String> =
+                    entries.iter().filter(|e| e.is_dir).map(|e| e.name().to_string()).collect();
+                names.sort_by_cached_key(|n| (n.to_lowercase(), n.clone()));
+                names.dedup();
+                Ok(names)
+            }
+            Err(e) => {
+                // A broken connection is not reused; a missing folder keeps it.
+                if !matches!(e, NetError::NotFound) {
+                    let old = BROWSER.lock_().take();
+                    drop(old);
+                }
+                Err(failure(e, &cfg))
+            }
+        }
+    }
+
+    /// Drop the browser's connection (the dialog closed). The connection
+    /// itself is closed on a worker.
+    pub fn close_browser() {
+        if let Some(old) = BROWSER.lock_().take() {
+            std::thread::spawn(move || drop(old));
         }
     }
 
@@ -638,7 +851,8 @@ mod imp {
     /// The backend config and the secret the form carries.
     fn form_config(form: &SourceForm) -> Result<(SourceConfig, Option<String>), String> {
         let kind = Kind::parse(&form.kind).ok_or_else(|| tr("Elige WebDAV o SFTP"))?;
-        let url = form.url.trim().to_string();
+        let mut url = form.url.trim().to_string();
+        let folder = form.folder.trim();
         let mut username = form.username.trim().to_string();
         match kind {
             Kind::Webdav => {
@@ -652,10 +866,16 @@ mod imp {
                 } else if !lower.starts_with("https://") {
                     return Err(tr("La dirección tiene que empezar por https://"));
                 }
+                if !folder.is_empty() {
+                    url = webdav_url(&url, folder);
+                }
             }
             Kind::Sftp => {
                 let parsed = parse_sftp_url(&url)
                     .ok_or_else(|| tr("La dirección tiene que ser sftp://servidor[:puerto]/carpeta"))?;
+                if !folder.is_empty() {
+                    url = sftp_url(&parsed.host, parsed.port, folder);
+                }
                 if username.is_empty() {
                     username = parsed.user.unwrap_or_default();
                 }
@@ -691,6 +911,52 @@ mod imp {
             allow_plain_http: kind == Kind::Webdav && form.allow_plain_http,
         };
         Ok((cfg, secret))
+    }
+
+    /// The form's server alone, at its root: what the browser connects to.
+    fn server_config(form: &SourceForm) -> Result<(SourceConfig, Option<String>), String> {
+        let root = SourceForm { folder: String::new(), ..form.clone() };
+        let (mut cfg, secret) = form_config(&root)?;
+        if cfg.kind == Kind::Sftp {
+            if let Some(u) = parse_sftp_url(&cfg.url) {
+                cfg.url = sftp_url(&u.host, u.port, "/");
+            }
+        }
+        Ok((cfg, secret))
+    }
+
+    /// Editing with the secret left empty: the one the source has.
+    fn stored_secret(form: &SourceForm, auth: Auth) -> Option<String> {
+        (needs_secret(auth) && !form.source_id.is_empty())
+            .then(|| secrets::load(&form.source_id))
+            .flatten()
+    }
+
+    fn require_folder(form: &SourceForm) -> Result<(), String> {
+        if form.folder.trim().is_empty() {
+            return Err(tr("Elige la carpeta remota"));
+        }
+        Ok(())
+    }
+
+    /// WebDAV: the server part the user typed, to split the URL again on edit.
+    fn server_url(form: &SourceForm, cfg: &SourceConfig) -> Option<String> {
+        (cfg.kind == Kind::Webdav && !form.folder.trim().is_empty()).then(|| form.url.trim().to_string())
+    }
+
+    /// A stored source URL as the form's (server, folder). WebDAV without a
+    /// remembered server part is all server, at its root.
+    fn split_source_url(kind: &str, url: &str, server: Option<&str>) -> (String, String) {
+        if kind == "sftp" {
+            return match parse_sftp_url(url) {
+                Some(u) => (sftp_url(&u.host, u.port, "/"), normalize_folder(&u.path)),
+                None => (url.to_string(), "/".into()),
+            };
+        }
+        match server.and_then(|s| webdav_folder(s, url).map(|f| (s.to_string(), f))) {
+            Some(v) => v,
+            None => (url.to_string(), "/".into()),
+        }
     }
 
     /// Store (or forget) a source's secret; whether it went to the file.

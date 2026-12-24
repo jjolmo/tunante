@@ -92,6 +92,7 @@ impl Database {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(schema::SCHEMA)?;
         conn.execute_batch(net::NET_SCHEMA)?;
+        net::migrate(&conn);
 
         // Migration: add rating column (ignore error if already exists)
         let _ = conn.execute_batch(
