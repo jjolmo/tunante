@@ -16,13 +16,26 @@ const IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp"];
 
 /// The image that best represents `dir`, if any.
 pub fn folder_image(dir: &Path) -> Option<PathBuf> {
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+    let names: Vec<String> = entries
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    let pick = pick_folder_image(&names)?;
+    entries
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == pick.as_str()))
+}
+
+/// The choice behind [`folder_image`], over bare file names, so a remote
+/// listing can be judged before anything is on disk.
+pub fn pick_folder_image(names: &[String]) -> Option<String> {
     const NAMES: &[&str] = &["cover", "folder", "front", "album", "albumart", "art", "thumb"];
     const EXTS: &[&str] = IMAGE_EXTS;
 
-    let entries: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
-
-    let is_image = |p: &Path| {
-        p.extension()
+    let is_image = |n: &str| {
+        Path::new(n)
+            .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| EXTS.contains(&e.to_ascii_lowercase().as_str()))
     };
@@ -30,9 +43,10 @@ pub fn folder_image(dir: &Path) -> Option<PathBuf> {
     // By name first, case-insensitively: `cover.jpg` and `Cover.jpg` coexist in
     // this library, and ext4 does not consider them the same file.
     for n in NAMES {
-        if let Some(p) = entries.iter().find(|p| {
+        if let Some(p) = names.iter().find(|p| {
             is_image(p)
-                && p.file_stem()
+                && Path::new(p.as_str())
+                    .file_stem()
                     .and_then(|s| s.to_str())
                     .is_some_and(|s| s.eq_ignore_ascii_case(n))
         }) {
@@ -42,7 +56,7 @@ pub fn folder_image(dir: &Path) -> Option<PathBuf> {
 
     // Otherwise the first image there is. Sorted, so the same folder always
     // gives the same one and a grid does not change appearance between visits.
-    let mut loose: Vec<&PathBuf> = entries.iter().filter(|p| is_image(p)).collect();
+    let mut loose: Vec<&String> = names.iter().filter(|p| is_image(p)).collect();
     loose.sort();
     loose.first().map(|p| (*p).clone())
 }

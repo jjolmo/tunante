@@ -21,6 +21,8 @@ use rodio::Source;
 
 pub mod export;
 pub mod scan;
+#[cfg(feature = "net")]
+pub mod scan_remote;
 pub mod watch;
 
 static DECODER: OnceLock<PathBuf> = OnceLock::new();

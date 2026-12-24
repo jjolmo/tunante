@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use tunante_core::db::models::Track;
 use tunante_core::db::Database;
-use tunante_core::vgm_path;
+use tunante_core::{netroot, vgm_path};
 use walkdir::WalkDir;
 
 /// How long a single file gets before the scanner gives up on it.
@@ -104,6 +104,11 @@ pub fn scan_folder_cancellable(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(&ScanProgress),
 ) -> Result<usize, String> {
+    // A mirror root is indexed by `scan_remote`; probing cached copies here
+    // would stamp them with download mtimes and loop reprobes.
+    if netroot::is_in_mirror(root) {
+        return Ok(0);
+    }
     let all = audio_files_under(root);
 
     // Incremental: a file whose size, mtime and probe options match what the
@@ -170,7 +175,7 @@ pub fn add_files(
     for p in paths {
         if p.is_dir() {
             files.extend(audio_files_under(p));
-        } else if vgm_path::is_audio_file(p) {
+        } else if vgm_path::is_audio_file(p) && !netroot::is_in_mirror(p) {
             files.push(p.clone());
         }
     }
@@ -194,7 +199,12 @@ pub fn add_files(
 /// and the only symptom used to be a library that never saw its new files.
 fn audio_files_under(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    for entry in WalkDir::new(root).follow_links(false) {
+    // By prefix, not root equality: a root like `~` may contain the mirror.
+    let walk = WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| !netroot::is_in_mirror(e.path()));
+    for entry in walk {
         match entry {
             Ok(e) if e.file_type().is_file() && vgm_path::is_audio_file(e.path()) => {
                 files.push(e.into_path())
@@ -395,12 +405,25 @@ const M3U_READER_REVISION: i64 = 2;
 /// file in a scan. A file with a companion playlist also depends on the reader
 /// that parses it, so it carries that revision too.
 fn flavor_for(opts: &crate::ProbeOpts, path: &Path) -> i64 {
+    flavor_with_sidecar(opts, sidecar_playlists(path).iter().any(|p| p.exists()))
+}
+
+/// [`flavor_for`] with the sidecar question already answered (the remote
+/// indexer answers it from the listing, not the disk).
+pub(crate) fn flavor_with_sidecar(opts: &crate::ProbeOpts, has_sidecar: bool) -> i64 {
     let base = flavor_of(opts);
-    if sidecar_playlists(path).iter().any(|p| p.exists()) {
+    if has_sidecar {
         base ^ M3U_READER_REVISION.wrapping_mul(0x5f3a_1c7b)
     } else {
         base
     }
+}
+
+/// Whether `path` is the mirror root of a network source.
+pub fn is_mirror_root(db: &Database, path: &str) -> bool {
+    db.net_sources()
+        .map(|v| v.iter().any(|s| s.mirror_root == path))
+        .unwrap_or(false)
 }
 
 /// The probe options folded into one number: the same options give the same
@@ -427,6 +450,11 @@ pub fn flavor_of(opts: &crate::ProbeOpts) -> i64 {
 ///
 /// Returns how many were removed.
 pub fn prune_missing(db: &Database, root: &Path) -> Result<usize, String> {
+    // Mirror files come and go with the cache; only `scan_remote` removes
+    // remote tracks.
+    if netroot::is_in_mirror(root) {
+        return Ok(0);
+    }
     let root = root.to_string_lossy().to_string();
     let paths = db.get_track_paths_under(&root).map_err(|e| e.to_string())?;
 
@@ -435,6 +463,9 @@ pub fn prune_missing(db: &Database, root: &Path) -> Result<usize, String> {
         // A subsong address (`path#3`) is several tracks over one file; what has
         // to exist is the file.
         let file = path.split('#').next().unwrap_or(&path);
+        if netroot::is_in_mirror_str(file) {
+            continue;
+        }
         if !Path::new(file).exists() && db.remove_track_by_path(&path).is_ok() {
             removed += 1;
         }

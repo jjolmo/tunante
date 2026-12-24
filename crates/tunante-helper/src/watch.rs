@@ -68,6 +68,9 @@ impl FolderWatcher {
     }
 
     pub fn start_watching(&mut self, path: &str) -> Result<(), String> {
+        if tunante_core::netroot::is_in_mirror_str(path) {
+            return Ok(());
+        }
         if self.watcher.is_none() {
             self.create_watcher()?;
         }
@@ -209,7 +212,9 @@ impl FolderWatcher {
                         _ => None,
                     };
                     for path in event.paths {
-                        if !is_interesting(&path) {
+                        // Staging renames and evictions in the mirror are
+                        // the cache's own business, never library changes.
+                        if tunante_core::netroot::is_in_mirror(&path) || !is_interesting(&path) {
                             continue;
                         }
                         match change {

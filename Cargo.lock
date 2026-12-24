@@ -7810,6 +7810,7 @@ dependencies = [
  "tunante-audio",
  "tunante-core",
  "tunante-helper",
+ "tunante-net",
  "ureq",
  "uuid",
  "walkdir",
@@ -7831,6 +7832,7 @@ dependencies = [
  "tunante-art",
  "tunante-core",
  "tunante-helper",
+ "tunante-net",
 ]
 
 [[package]]
@@ -7912,8 +7914,12 @@ dependencies = [
  "notify",
  "rodio",
  "serde_json",
+ "tunante-art",
  "tunante-core",
+ "tunante-net",
+ "uuid",
  "walkdir",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

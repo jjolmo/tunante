@@ -18,6 +18,19 @@ log = "0.4"
 # a run loop this crate does not own, and kqueue is what the poll fallback
 # avoids running out of.
 notify = { version = "7", features = ["macos_kqueue"] }
+# The remote indexer (`scan_remote`): listing and fetching through the mirror
+# cache, and folder-art choice from a listing.
+tunante-net = { path = "../tunante-net", optional = true }
+tunante-art = { path = "../tunante-art", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# FSCTL_SET_SPARSE for the remote indexer's probe copies.
+windows-sys = { version = "0.60", optional = true, features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
+
+[features]
+default = []
+net = ["dep:tunante-net", "dep:tunante-art", "dep:uuid", "dep:windows-sys"]
 
 [dev-dependencies]
 # The scan tests open a real database and touch real files: what
