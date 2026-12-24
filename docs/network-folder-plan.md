@@ -154,11 +154,11 @@ path:
 | `start_scan` (`main.rs:4163`, also the startup scan), Android `nativeScan` (`android/rust/src/lib.rs:206`, loop `:249-265`); CLI `--scan` (`main.rs:300-306`), which scans only its target and registers it with `add_monitored_folder` directly, bypassing `adopt_folders` | scan every `monitored_folders` row (or the CLI target) locally | `--scan` refuses a target inside `<data>/net`, like `adopt_folders`. The others | **skip mirror roots** and run `scan_remote` for them instead. Otherwise they probe cached copies, stamp them with the download mtime and overwrite the remote stamp, which causes a reprobe loop |
 | `audio_files_under` (`scan.rs`), the watcher's event callback (`main.rs:625-695`), `prune_missing` (`scan.rs:429`, Android) | walk, watch or prune everything under a root | **exclude by path prefix `<data>/net`, not by root equality.** A root that already contains the mirror (say `~`, an existing watched root) would otherwise walk it, and the watcher would see each staging rename as `Modified` (delete + reinsert: new id, playlist rows cascade away, `main.rs:652-660`) and each eviction as `Removed` |
 | `adopt_folders`, "Añadir carpeta…", `add_files` | accept any folder | refuse a folder that is inside `<data>/net`. A folder that *contains* it is allowed, with the prefix exclusion above |
-| `child_dirs` (`library.rs:713`), `get_tracks_by_folder`, `count_tracks_under` | work by path prefix | for a root that is not a mirror, exclude `<data>/net` by prefix too; otherwise a root like `~` shows every mirror track a second time under `~/.local/share/tunante/net/<uuid>/…` |
+| `get_tracks_by_folder` (`db/mod.rs:1100`), `count_tracks_under` (`:989`); and `child_dirs` (`library.rs:713`), a plain `read_dir` | the queries work by path prefix; `child_dirs` lists every subdirectory on disk | for a root that is not a mirror, the queries exclude `<data>/net` by prefix, and `child_dirs` drops children under it; otherwise a root like `~` shows every mirror track a second time under `~/.local/share/tunante/net/<uuid>/…` |
 | `sync_watches`, and the "vigilada" toggles (`settings.slint:716-718`, phone `tabs.slint:409-415`) | notify on enabled roots | ignore mirror roots even if `watching_enabled = 1`, and hide the toggle for them |
 | `Player::start_track` (`player.rs:240`), fade path, `poll_track_end`, `toggle_play`, `seek` | play the path immediately | the `prepare` gate (2.7) |
-| session restore (`main.rs:1203-1215`), Android `restore()` (`android player.rs:337-349`) | desktop: play, then pause (only when not resuming) and seek; Android: `start(track, false)`, then `try_seek` and `clock.load_paused` directly | desktop: restore passes `resume` as `autoplay` down the start chain and drops its own `toggle_play()`; `seek()` lands in the ticket. Android: `restore()` writes the position into the ticket (2.7) |
-| `Player::is_playing`, MPRIS Play/Pause (`main.rs:6566-6575`), the play button (`:6835`), saved `mini.was_playing` | read `engine.is_playing()` | while a ticket is open, report the ticket's `autoplay` |
+| session restore (`main.rs:1203-1215`), Android `restore()` (`android player.rs:337-349`) | desktop: play, then pause (only when not resuming) and seek; Android: `start(track, false)`, then `try_seek` and `clock.load_paused` directly | desktop: restore passes `resume` as `autoplay` and the saved position as `start_ms` down the start chain, and drops both its own `toggle_play()` and its `seek(saved)`. Android: `restore()` writes the position into the ticket (2.7) |
+| `Player::is_playing`, MPRIS Play/Pause (`main.rs:6566-6575`), the play button (`:6835`), saved `mini.was_playing` | read `engine.is_playing()` | while a ticket exists (open or dormant), report the ticket's `autoplay` (always false when dormant) |
 | Android `player.rs:91` `start()` and `tick()` (`:361`) | plays immediately; `tick` returns early with no source | the gate, checked **before** that early return |
 | the short-track filter in `PlayQueue`: `next` (`queue.rs:177`), `peek_next` (`:234`), `peek_prev` (`:266`), `prev` (`:305`) | skips `duration_ms < threshold`, 0 included | in all four, treat `duration_ms == 0` as unknown and never skip it (stubs, 3.2) |
 | `AudioEngine::rebuild_output` (`audio/lib.rs:788`) | reopens `current_path` | fine: the playing file set is pinned while it plays (4.1) |
@@ -170,7 +170,8 @@ path:
 | folder art (`tunante-art/src/folder.rs:18`), grid art thread (`main.rs:535-575`, remembers misses in `art_seen`) | `read_dir` of the folder | works once the indexer has fetched the cover (3.3). The indexer sets `art_dirty` when a cover arrives |
 | `store_cover` (`folder.rs:87`, its `Never` mode checks the disk at `:93`), `supersede` (`folder.rs:125`) | write or replace a cover in the folder | in a mirror folder, check against the **listing**, not the disk: if the server has a cover, never write one, and never write to a path the listing contains. A cover Tunante writes is registered as `role = 'local_art'` (2.6). `supersede` only ever removes `local_art` files, never a listed one (which would download again on the next refresh, in a loop) |
 | "Convertir a MP3…" (`helper/export.rs:48`) | `decoder export <path>` | materialise first, then the same call |
-| names shown for roots: `refresh_pinned` (`main.rs:8921`), `scope_label`, `library.rs` `push_folder`, the Ajustes root list | `file_name()` of the path | use `net_sources.name`. The path would show a UUID |
+| names shown for roots: `refresh_pinned` (`main.rs:8921`), `scope_label`, `library.rs` `push_folder` | `file_name()` of the path | use `net_sources.name`. The path would show a UUID |
+| removing a root: desktop `on_folder_removed` (`main.rs:3458-3482`), Android `nativeSetRoot` (`lib.rs:736-742`) | delete the `monitored_folders` row and its tracks | refuse a mirror root: sources leave the Ajustes root list (6.5) and are removed only through their own "Quitar", which also deletes the `net_sources` row. Removing just the root would leave a source configured with no root and no tracks |
 | watcher "Modified" handling: `remove_tracks_by_base_path` + reinsert | new id, playlist rows cascade away | the remote indexer never deletes and reinserts. It upserts, and removes vanished rows with `remove_tracks_by_paths` |
 
 ---
@@ -207,12 +208,13 @@ Features:
     `net = ["dep:tunante-net", "tunante-net/keyring", "tunante-helper/net"]`.
   - `apps/android/rust`: `tunante-net` without `keyring`, and `tunante-helper`
     with `features = ["net"]`.
-- `tunante-net` has a `keyring` feature (2.5): on for desktop builds, off for
-  Android. It cannot be switched on through `tunante-helper/net`, because
-  Android enables that too.
+- `tunante-net` has a `keyring` feature (2.5): on in every `apps/tunante`
+  build, the Alpine phone image included, and off only in
+  `apps/android/rust`. It cannot be switched on through `tunante-helper/net`,
+  because Android enables that too. On Linux it adds only the zbus Secret
+  Service module, with the file fallback when no daemon runs.
 - The Alpine phone build must keep `net`: `--no-default-features --features
-  net`, which brings the keyring with it (with the file fallback of 2.5 when
-  no Secret Service daemon runs). Two places hard-code that build today and
+  net`, which brings the keyring feature with it. Two places hard-code that build today and
   need the change: `apps/tunante/dist/APKBUILD:90` and
   `.github/workflows/tunante.yml:592`.
 
@@ -386,9 +388,11 @@ should use `%APPDATA%` there. The move needs care: `resolve_in`
 (`store.rs:37-44`) adopts `<base>/com.tunante.app/tunante.db` whenever it
 exists, and the old Tauri app shipped for Windows with that identifier, so a
 plain switch to `%APPDATA%` would open the stale Tauri database instead of the
-one in use. On Windows the fix migrates `./.local/share/tunante/tunante.db`
-explicitly and skips the Tauri adoption when the current player's database
-already exists.
+one in use. On Windows the fix migrates the database from wherever today's
+`data_home()` resolves it, fully (`XDG_DATA_HOME`, then `HOME` — set under
+Git Bash, MSYS and some corporate profiles — then the working directory),
+not from a fixed `./.local/share`, and skips the Tauri adoption when the
+current player's database already exists.
 
 The mirror is not in the OS cache dir for two reasons: the
 mirror paths are database keys and must not move, and an OS that wipes
@@ -494,7 +498,7 @@ CREATE TABLE net_sources (
 CREATE TABLE net_dirs (
   source_id TEXT NOT NULL REFERENCES net_sources(id) ON DELETE CASCADE,
   remote_dir TEXT NOT NULL,
-  mirror_dir TEXT NOT NULL,       -- its name in the mirror (2.6), kept stable
+  mirror_dir TEXT NOT NULL,       -- its full relative path in the mirror (2.6), kept stable
   etag TEXT,                      -- collection etag at last listing
   total_size INTEGER NOT NULL DEFAULT 0,
   whole_dir INTEGER NOT NULL DEFAULT 0,  -- fetch every file together (2.9)
@@ -523,6 +527,12 @@ CREATE TABLE net_pins (
   kind TEXT NOT NULL,             -- 'track' | 'dir' | 'source'
   target TEXT NOT NULL,           -- track path, remote dir, or '' for the source
   PRIMARY KEY (source_id, kind, target)
+);
+
+CREATE TABLE net_deps (                -- libs a PSF file names (3.2, 4.2)
+  path TEXT NOT NULL REFERENCES net_files(path) ON DELETE CASCADE,
+  dep_path TEXT NOT NULL,
+  PRIMARY KEY (path, dep_path)
 );
 
 CREATE TABLE net_rating_tombstones (   -- 4.3
@@ -621,8 +631,8 @@ NetCache::prepare(track) ->
       `mini.was_playing` behave as if the track were playing;
     - `stop()` (the sleep timer, MPRIS Stop, `clear_queue`, the end of the
       queue) drops the ticket;
-    - `position_ms()` returns `start_ms` and `duration_ms()` returns 0, so
-      the session saved while a ticket is open (`Session::save`, on track
+    - `position_ms()` returns `start_ms` and `duration_ms()` returns 0 while
+      a ticket exists, open or dormant, so the session saved meanwhile (`Session::save`, on track
       change and every 10 ticks) keeps the right position, and MPRIS's
       relative Seek (`main.rs:6593`) computes from it.
   - **`autoplay` and `start_ms` are arguments of the whole start chain.**
@@ -668,13 +678,29 @@ NetCache::prepare(track) ->
   player must not be left with the old track still sounding under the new
   track's title (`start_track` sets `now` before the gate, `player.rs:242`):
   - the engine is stopped;
-  - the cursor goes back to the track that was asked for, and a dormant
-    ticket stays on it (`autoplay = false`, `start_ms` = the requested or
-    saved position), so `current()` and `position_ms()` still name that
-    track and position. The periodic session save (`Session::save(p.current(),
+  - the player goes back to the track that was asked for. `Player::current()`
+    reads `now` before the queue's cursor (`player.rs:171-173`), and every
+    skip attempt went through `start_track`, which overwrites `now`
+    (`:242`), so restoring the cursor is not enough. **The whole
+    `PlayQueue` is cloned before the first skip attempt and restored**
+    (`PlayQueue` gets `#[derive(Clone)]`, `queue.rs:10`) when
+    nothing is found: each attempt's `next()` also removes the head of the
+    user queue (`queue.rs:114`), may set `pending_context_update`
+    (`:121-124`, which the 500 ms timer would otherwise adopt for a track that
+    never played) and clears `resume_at` (`:137`). Then `now` is set back to
+    the requested track. That also covers a track started with `play_outside` or
+    `play_user`, which is not in the list at all (`player.rs:428-434`). A
+    dormant ticket holds that `Track` (`autoplay = false`, `start_ms` = the
+    requested or saved position), so `current()` and `position_ms()` still
+    name that track and position. The periodic session save (`Session::save(p.current(),
     p.position_ms())`, `main.rs:6903`; Android `lib.rs:456-459`) then keeps
-    the resume point instead of overwriting it, and pressing play once the
-    source is back retries the download.
+    the resume point instead of overwriting it.
+  - **A dormant ticket is its own state**, not an open one: it has no
+    request, so the failed-download rule does not fire on it (which would
+    skip again and toast on every 500 ms tick); the UI shows it paused, not
+    "Cargando…", and on Android `state()` reports `loading = false`. Play,
+    `toggle_play` or `resume` on it issues the `Now` request again, resets
+    the skip counter and turns it into an ordinary `Pending` ticket.
 - **Pending context, adopted in one place.** The skip calls `queue.next()`
   (or `prev()`), from inside the start chain, which is reached from many
   callers (`play_index`, `play_user`, `play_outside`, `prev`: `main.rs:1206`,
@@ -687,8 +713,9 @@ NetCache::prepare(track) ->
   (`main.rs:3867`, `7610`). So the 500 ms timer adopts it: whenever the flag
   is set it runs `adopt_pending_context` and then `set_window`. The flag is
   cleared on every attempt, through a new `PlayQueue::clear_pending_context()`
-  when the adoption comes back empty: today only `adopt_context` clears it
-  (`queue.rs:407`), and only when the folder still has rows
+  when the adoption comes back empty: on the adoption path, only
+  `Player::adopt_context` (`player.rs:211`) → `PlayQueue::update_context`
+  (`queue.rs:407`) clears it, and only when `folder_context` returns rows
   (`main.rs:8634-8636`), so a folder the indexer just emptied would make the
   timer repeat the query every 500 ms.
 - The fade path (`Fade::Out { path, … }`) only starts when the new track is
@@ -713,6 +740,13 @@ NetCache::prepare(track) ->
     written only after a source opens (`:112-115`), so otherwise
     `state().durationMs` would publish the previous track's length and
     `PlaybackService.java:280` would put it in the new track's metadata.
+  - **Opening a ticket starts the service** if it is not running
+    (`startForegroundService`, as `MainActivity.onCreate` does,
+    `MainActivity.kt:113`): tickets resolve only in `tick()`, which runs only
+    while `PlaybackService` lives, and after a Stop from the media session
+    (`PlaybackService.java:145-148`, `325-332`) nothing else would start it
+    again. The foreground service also holds the wake lock the download
+    needs.
   - `tick()` checks the ticket **before** its early return at `:361`, and
     returns right after that check while a ticket is open. On the tick where
     a ticket resolves or ends in a skip, `tick()` returns `true`:
@@ -737,10 +771,18 @@ NetCache::prepare(track) ->
     and a dormant ticket keeps the saved track and position.
   - `next()` and `prev()` (`:161-176`) take the same `Unavailable` path with
     the same skip counter, instead of retrying `start` on every tick.
-  - `position_ms()` returns `start_ms` while a ticket is open, so
-    `nativeSaveSession` does not save the previous track's clock.
+  - `stop()` (`:178-185`) drops the ticket and cancels its `Now` request, as
+    on the desktop: `nativeStop` (`lib.rs:1834-1839`) and
+    `PlaybackService.onStop` stop the service and its tick loop, and a ticket
+    left open would resolve with `autoplay = true` the next time the service
+    starts, playing something after the user pressed Stop.
+  - `position_ms()` returns `start_ms` while a ticket exists (open or
+    dormant), so `nativeSaveSession` saves neither the previous track's clock
+    nor the 0 that `stop()` leaves in it.
   - `state()` reports `playing = autoplay`, `hasSource = true` and a new
-    `loading = true` while a ticket is open, even though the internal
+    `loading = true` while a ticket is open, and `playing = false`,
+    `loading = false`, `hasSource = true` while one is dormant (so the
+    Playing screen still draws the controls whose Play retries), even though the internal
     `has_source` is false for `tick()`'s sake. Compose decides "nothing is
     playing" from `hasSource` (`Playing.kt:64`, `Shell.kt:157-162`,
     `TunanteApp.kt:462`, `Playlists.kt:130`), so without this every download
@@ -789,7 +831,7 @@ returns `None` for names like `.txth` or `.hcakey`.
 | PSF family: every extension in `GSF_EXTENSIONS`, `TWOSF_EXTENSIONS`, `PSF_EXTENSIONS`, `PSF2_EXTENSIONS` and `USF_EXTENSIONS` (`vgm_path.rs:9-21`: `psf`/`minipsf`, `psf2`/`minipsf2`, `gsf`/`minigsf`, `usf`/`miniusf`, `2sf`/`mini2sf`), plus `ssf`/`minissf`, `dsf`/`minidsf`, `qsf`/`miniqsf`, `ncsf`/`minincsf` (1.3). A full `.psf` can name a `_lib` as well | Parse `_lib`, `_lib2`…`_libN` from the downloaded file's `[TAG]` block. Resolve each name as the cores do: case-insensitively in the minipsf's folder, then up to 5 parent folders (psflib); for PSF1 only the folder of the file that names the lib (sexypsf). Recurse, because a lib can name a lib. **When a parsed name matches nothing** in those folders, take the one listed file with that name's extension in the requested folder, and only if it is the only one: the cores' own fallback (`hepsf-rs/src/lib.rs:443-482`). |
 | GME (`nsf`, `nsfe`, `spc`, `gbs`, `vgm`, `vgz`, `hes`, `ay`, `sap`, `gym`) | `<stem>.m3u`, plus `<file>.m3u`, which the scan stamp also watches |
 | KSS | `<name>.m3u`, `<name>.kss.m3u` |
-| vgmstream (everything not Plain — `is_standard_format` or `opus`, see 0 — and not above) | If the folder's listed total is ≤ 64 MB: **the whole folder** (`net_dirs.whole_dir = 1`, that one directory, not its subfolders). Otherwise, by rule: same-stem siblings; the three TXTH forms `name.ext.txth`, `.ext.txth`, `.txth`, same folder only (`txth.c:820-855`); `.acb`↔`.awb`; the stereo-pair table copied as is from `vgmstream.c:456-466` (a bare `L`/`R` or `l`/`r` before the extension, `.L`/`.R`, `left`/`right` and `Left`/`Right` case-sensitively, `.V0`/`.V1`, `_0.dsp`/`_1.dsp`, and two separate pairs for ADPCM, `.adpcm`↔`_NxEncoderOut_.adpcm` and `.adpcm`↔`_2.adpcm`, `vgmstream.c:463-464`); key files in their general form, `<name.ext>key` and `.<ext>key` for the track's own extension (`.hcakey`, `.adxkey`, `.fsbkey`, `.bnsfkey`…, `companion_files.c:8-58`), plus `keys.bin` next to ADX and `keys.txt` next to BNSF; `.vab_config`. **In both cases**, `.txtp`, `.txth` and `.txtm` files in the set are parsed for the files they name (`txth.c:1483,1519` `header_file`/`body_file`, `companion_files.c:89-130`), because those can point into subfolders or `../`, which the whole-folder fetch does not cover |
+| vgmstream (everything not Plain — `is_standard_format` or `opus`, see 0 — and not above) | If the folder's listed total is ≤ 64 MB: **the whole folder** (`net_dirs.whole_dir = 1`, that one directory, not its subfolders). Otherwise, by rule: same-stem siblings; the three TXTH forms `name.ext.txth`, `.ext.txth`, `.txth`, same folder only (`txth.c:820-855`); `.acb`↔`.awb`; the stereo-pair table copied as is from `vgmstream.c:456-466` (a bare `L`/`R` or `l`/`r` before the extension, `.L`/`.R`, `left`/`right` and `Left`/`Right` case-sensitively, `.V0`/`.V1`, `_0.dsp`/`_1.dsp`, and two separate pairs for ADPCM, `.adpcm`↔`_NxEncoderOut_.adpcm` and `.adpcm`↔`_2.adpcm`, `vgmstream.c:463-464`); key files in their general form, `<name.ext>key` and `.<ext>key` for the track's own extension (`.hcakey`, `.adxkey`, `.fsbkey`, `.bnsfkey`…, `companion_files.c:8-58`), plus `keys.bin` next to ADX and `keys.txt` next to BNSF; `.vab_config`; and the folder's literal `.txtm` file if listed (`companion_files.c:89`; KTSR `.srsa` finds its `.srst` body only through it when names are hashed, `ktsr.c:150-152`, and AWB looks up its `.acb` there first, `awb.c:269`). **In both cases**, `.txtp`, `.txth` and `.txtm` files in the set are parsed for the files they name (`txth.c:1462,1498` `header_file`/`body_file`, `companion_files.c:89-130`), because those can point into subfolders or `../`, which the whole-folder fetch does not cover |
 | any remote track | the folder's `_ratings.m3u`, if there is one (the readers consult it) |
 
 Rule-based vgmstream sets can still miss a file, and some misses are silent:
@@ -860,10 +902,14 @@ A directory whose listing **failed** (a 403, a 500, a timeout that is not a
 whole-source `Offline`) keeps its previous rows untouched. The refresh
 compares only directories that were listed successfully, so a transient error
 in one subfolder never looks like its subtree was deleted. A directory that
-is **missing from its parent's successful listing** was deleted on the
-server: its whole subtree goes (`net_dirs`, `net_files`, the tracks with
-`remove_tracks_by_paths`, the cached files), subject to the "lists nothing"
-safeguard of 3.4.
+is **missing from its parent's successful listing** is treated exactly like
+one that lists zero (below): an unmounted disk behind a NAS, an automount or
+an unavailable Nextcloud external storage usually makes a folder vanish
+rather than come back empty. If it had tracks, they are shown as unavailable
+and the source shows "N carpetas ya no están en el servidor", with a button
+that removes them after confirmation; a vanished folder with no tracks is
+forgotten at once. Single files that vanish are still removed on their own
+(3.4).
 
 That safeguard applies to **every directory**, not only the root: a folder
 that had entries and now lists zero (an unmounted mount point behind SFTP on
@@ -892,15 +938,25 @@ the UI's connection past its 5 s `busy_timeout` (`db/mod.rs:75`).
 ### 3.2 Two tiers of metadata
 
 1. **Stub rows straight away, only for single-track formats.** Standard
-   formats and the PSF family always produce exactly one track per file, so
+   formats and the PSF family that the PSF readers handle (`psf`, `psf2`,
+   `gsf`, `usf`, `2sf` and their `mini*` forms) always produce exactly one
+   track per file, so
    they get a `tracks` row from the listing alone:
-   - title from the file name (`parse_title_and_track_number`, the readers'
-     own fallback);
-   - **these helpers are private to `tunante-codec`** (`reader.rs:48-72`),
-     which only the decoder may link. So the file-name title parser and an
-     extension table (codec name; single track or may have subsongs) move
-     to `tunante-core::vgm_path`, and the readers use them too, so a stub and
-     its later probe agree;
+   - title from the file name **exactly as each reader would**: the raw file
+     stem for standard formats, whose lofty path falls back to it unparsed
+     (`reader.rs:206-209`, `:241`), and `parse_title_and_track_number`
+     (`reader.rs:497`, and the PSF-family readers, `psf_reader.rs:28`) for
+     the PSF family. So an untagged `01 Song.mp3` stub says "01 Song", as its
+     probe will;
+   - the parser is private to `tunante-codec`, which only the decoder may
+     link, so it moves to `tunante-core::vgm_path` and the readers call it
+     from there. The extension tables are already in `vgm_path`
+     (`STANDARD_EXTENSIONS`, `GME_EXTENSIONS`, `is_standard_format`); only a
+     "single track or may have subsongs" predicate is added beside them. It
+     excludes `ssf`, `dsf`, `qsf`, `ncsf` and their `mini*` forms: no PSF
+     reader handles them (`reader.rs:112-139`), so they go to the vgmstream
+     reader (`formats.c:187,595`), which may return `file#n`. 2.9 still
+     fetches their `_lib`s as PSF family;
    - album or game from the folder name;
    - console from the path through the existing classifier;
    - codec from the extension;
@@ -971,8 +1027,14 @@ the UI's connection past its 5 s `busy_timeout` (`db/mod.rs:75`).
 
 **The remote stamp** replaces `file_stamp` for mirror paths:
 `file_stamp_remote` returns the file's size and the newest mtime among the
-file and its listed companions (2.9: `.m3u` sidecars, TXTH files, the
-`.acb`/`.awb` partner, PSF libs), all taken from `net_files`. The
+file and its listed companions that the probe reads (2.9: `.m3u` sidecars,
+TXTH files, the `.acb`/`.awb` partner), all taken from `net_files`. PSF libs
+are not in it: the PSF readers read only the file's own tags
+(`psf_reader.rs:14-60`, and the gsf, psf2, usf and 2sf readers alike), and
+the lib names live only inside the file's `[TAG]` block, which an evicted
+file no longer offers. The libs each file names are recorded in a
+`net_deps(path, dep_path)` table when the `[TAG]` block is read, for the pins
+and eviction rules (4.1, 4.2), not for the stamp. The
 folder's `_ratings.m3u` is fetched with the set, because the GME and
 vgmstream readers read ratings from it (`gme_reader.rs:340-343`), but it is
 **left out of the remote stamp**: otherwise a rating written on the server by
@@ -1014,10 +1076,12 @@ Embedded art is read only from cached tracks.
   cambios cada", 6.5; default 60, 0 turns it off), not a per-source value.
 - **What changes**:
   - a new file gets a stub (if eligible) and a deep probe;
-  - a gone file (never `role = 'local_art'`, which has no remote copy and so
-    never appears in a listing) has its tracks removed with `remove_tracks_by_paths` (which
-    also cleans `tracks_fts`) and its cached copy deleted. Its playlist entries
-    go with the track, as they do for a local delete today;
+  - a gone file inside a folder that was listed successfully (never
+    `role = 'local_art'`, which has no remote copy and so never appears in a
+    listing) has its tracks removed with `remove_tracks_by_paths` (which also
+    cleans `tracks_fts`) and its cached copy deleted. Its playlist entries go
+    with the track, as a watcher `Removed` event does locally today. A whole
+    folder that vanishes is not this case: it waits for confirmation (3.1);
   - a changed file (size, mtime or etag differ) loses its cached copy
     (`cached = 0`, the file deleted) and is reprobed. Its rows keep their ids.
     If it is pinned, it is queued again at `Offline` priority;
@@ -1032,8 +1096,9 @@ Embedded art is read only from cached tracks.
   - a changed companion changes the stamp of every track that uses it, so
     those tracks are reprobed. The remote stamp (3.2) therefore includes
     every companion in the set that the probe reads (`.m3u` sidecars, the
-    TXTH files, the `.acb`/`.awb` partner, PSF libs), all known from
-    `net_files`; only `_ratings.m3u` is left out. Their cached copies stay, because
+    TXTH files, the `.acb`/`.awb` partner), all known from `net_files`;
+    `_ratings.m3u` and PSF libs (which the probe does not read) are left
+    out. Their cached copies stay, because
     the audio file itself did not change.
 - **A source that suddenly lists nothing** (a renamed server path, an empty
   answer from a misconfigured share) is an error, not "every file was
@@ -1064,8 +1129,12 @@ Embedded art is read only from cached tracks.
 ### 4.1 Size cap and eviction
 
 - One cap across all sources, "Tamaño máximo de la caché": 1 / 2 / 5 / 10 /
-  20 / 50 GB / sin límite. The default is **5 GB** on desktop and **2 GB** on
-  phones.
+  20 / 50 GB / sin límite. The default is **5 GB** for the `apps/tunante`
+  builds with default features, and **2 GB** for the phone builds: Android,
+  and `apps/tunante` built without the `tray` feature (the Alpine image).
+  The shell a window shows is chosen by width at run time, so the build, not
+  the shell, decides. "Con datos móviles" exists on the same two phone
+  builds.
 - The cap counts cached tracks, companions and art. Pinned files are counted
   and shown but never evicted, so pins can push usage past the cap. The
   settings page says so.
@@ -1359,7 +1428,7 @@ Each phase ends with something usable, and none leaves the app half-working.
      probe, the remote stamps and the derived pins all need them, so they
      come before phases 2 and 3.
    - The migration (`net_sources`, `net_dirs`, `net_files`, `net_pins`,
-     `net_rating_tombstones`),
+     `net_deps`, `net_rating_tombstones`),
      mirror layout with collision escaping, staging, and `NetCache`
      downloads with priorities, cancellation, leases, derived pins and
      eviction.
@@ -1376,7 +1445,11 @@ Each phase ends with something usable, and none leaves the app half-working.
      `get_tracks_by_folder` and `count_tracks_under`.
    - The classifier's mirror-name translation and root display names (2.6).
    - `store_cover`/`supersede` against the listing (1.5).
-   - Removing a source without a keep list (2.6).
+   - Removing a source without a keep list (2.6), and refusing to remove a
+     mirror root through the plain root removal (desktop `on_folder_removed`,
+     Android `nativeSetRoot`, 1.5).
+   - "Convertir a MP3…" refusing outputs inside `<data>/net`, in this phase
+     because the startup reconciliation relies on it (2.6).
    - Ratings: the `db` order for mirror paths and the tombstones (4.3).
    - Startup reconciliation.
 3. **Playback.**
@@ -1386,8 +1459,7 @@ Each phase ends with something usable, and none leaves the app half-working.
      skip counter.
    - The `autoplay` argument through the whole start chain, and session
      restore without its `toggle_play()` (2.7).
-   - "Convertir a MP3…": materialise first, refuse outputs inside
-     `<data>/net` (1.5, 2.6).
+   - "Convertir a MP3…": materialise first (1.5).
    - `PlayQueue::upcoming(k, adopts_context)`, the 0-duration rule in the
      queue, adopting `pending_context_update` from the 500 ms timer (then
      `set_window`), and the
@@ -1434,8 +1506,10 @@ Each phase ends with something usable, and none leaves the app half-working.
 - **R6: the indexer and the UI share the database.** Batched transactions
   (3.1) keep each write short, but a big first index still means minutes of
   frequent writes next to the UI's own.
-- **R7: dependency size.** russh, tokio, rustls (direct) and quick-xml grow
-  every image, the Android `.so` included; keyring only the desktop ones. The
+- **R7: dependency size.** russh, tokio and quick-xml (today only a
+  build-time dependency, through wayland-scanner) grow
+  every image, the Android `.so` included; keyring every `apps/tunante`
+  build, the Alpine phone image too, but not the Android `.so`. The
   spike measures it.
 
 ## 9. Open questions
@@ -1734,12 +1808,66 @@ the stub helpers move from `tunante-codec` to `tunante-core::vgm_path`,
 since the indexer cannot link the codec crate (3.2); three UI pieces got a
 phase (7).
 
-**Closing.** Eight rounds, 24 independent reviewers, about 150 findings in
-total (40, 28, 18, 13, 12, 16, 12, 6). The count fell from round to round
-and the later rounds found edge cases rather than design faults; no round
-came back completely empty. Reviews stopped after round 8 by decision, with
-the designs approved, to start implementation. What changed most: progressive
-play left v1; the mirror's naming rules; the playback gate's ticket model
-(autoplay, start position, direction, dormant tickets, leases); eviction
-order and leases; pins derived from a table; and the exclusions that keep
-local scans, the watcher and the classifier away from the mirror.
+**After round 8.** Eight rounds, 24 independent reviewers, about 150
+findings so far (40, 28, 18, 13, 12, 16, 12, 6). The count falls from round to
+round and the later rounds find edge cases rather than design faults, but no
+round has yet come back completely empty, so the rounds continue until one
+does.
+
+**Round 9** (three new reviewers, after the decision to keep reviewing). 6
+findings, all applied: stub titles copy each reader's own fallback (the
+raw stem for standard formats, the parser only for the PSF family), since the
+round-8 wording would have made stubs and probes disagree (3.2); a source's
+root cannot be removed through the plain root removal on desktop or Android,
+and the Ajustes list no longer appears in the names row (1.5); after a skip
+that finds nothing, `now` and the queue state are restored, not just the
+cursor, because `current()` reads `now` first (2.7); keyring is on in the
+Alpine image too (2.1, R7); the pending-context clearing paths and a TXTH line
+reference corrected (2.7, 2.9).
+
+**Round 10** (three new reviewers). 5 findings, all applied: PSF libs left
+out of the remote stamp, since the probe never reads them and an evicted file
+cannot name them, with a `net_deps` table for pins and eviction (3.2, 3.4,
+2.6); the whole `PlayQueue` is snapshotted before a skip, because `next()`
+also consumes the user queue and sets the pending context (2.7); a dormant
+ticket is its own state, so it neither re-skips every tick nor shows
+"Cargando…" (2.7); Android's `stop()` drops the ticket (2.7); `child_dirs`
+described consistently as a `read_dir` (1.5).
+
+**Round 11** (three new reviewers). 9 findings, all applied: the 1.5 restore
+row now matches 2.7 (both the toggle and the seek go; the position travels as
+`start_ms`); the position, `is_playing` and Android `hasSource` rules cover a
+dormant ticket as well as an open one, so the resume point survives and the
+Play that retries stays reachable (2.7, 1.5); opening a ticket on Android
+starts `PlaybackService` if a media-session Stop ended it (2.7); stubs are not
+created for `ssf`/`dsf`/`qsf`/`ncsf`, which the vgmstream reader may split
+into subsongs (3.2); the Windows migration starts from wherever
+`data_home()` resolves today, `HOME` included (2.6); `net_dirs.mirror_dir`
+holds the full relative path, so the `UNIQUE` holds with repeated folder
+names (2.6); the root-removal refusal and the Convertir refusal moved into
+phase 2, the latter before the reconciliation that relies on it (7); the
+phone defaults are decided by build, not by shell (4.1).
+
+**Round 12** (three new reviewers). 4 findings, all applied: a folder that
+vanishes from its parent's listing waits for confirmation like one that lists
+zero, since an unmounted disk usually vanishes rather than empties (3.1,
+3.4); the literal `.txtm` joins the rule-based vgmstream set, which KTSR and
+AWB need (2.9); rustls dropped from R7, since ureq already links it
+everywhere (8); a `PlaybackService` line reference corrected (2.7).
+
+**Round 13** (three new reviewers): **no findings** from any of the three.
+
+**Closing.** Thirteen rounds, 39 independent reviewers, about 180 findings in
+total (40, 28, 18, 13, 12, 16, 12, 6, 6, 5, 9, 4, 0), until a full round came
+back clean. What changed most along the way: progressive play left v1; the
+mirror's naming rules (remote names kept, only illegal characters replaced,
+stable collision suffixes); the playback gate's ticket model (autoplay and
+start position down the start chain, skip direction, dormant tickets, a
+queue snapshot, leases, the pending context adopted in one place); eviction
+order and leases; pins derived from a table; confirmation before any folder
+that vanishes or empties loses its tracks; and the exclusions that keep local
+scans, the watcher, the folder views and the classifier away from the
+mirror. Cosmetic notes from the last round, left to implementation: compare
+the `opus` extension case-insensitively, keep Android's seek bar from showing
+a pending `start_ms` as full, and let the sleep timer behave the same while a
+ticket is open on both platforms.
