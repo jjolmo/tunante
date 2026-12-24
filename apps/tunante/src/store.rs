@@ -16,20 +16,67 @@
 use std::path::{Path, PathBuf};
 use tunante_core::db::Database;
 
-fn data_home() -> PathBuf {
-    std::env::var("XDG_DATA_HOME")
+/// Where earlier builds looked: XDG, then `$HOME/.local/share`, then the
+/// working directory. On Windows `HOME` is usually unset, so that last,
+/// relative answer is where those builds kept their database.
+fn legacy_data_home() -> PathBuf {
+    let p = std::env::var("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
             PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
                 .join(".local/share")
-        })
+        });
+    std::path::absolute(&p).unwrap_or(p)
+}
+
+fn data_home() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if std::env::var_os("XDG_DATA_HOME").is_none() {
+            if let Some(appdata) = std::env::var_os("APPDATA") {
+                return PathBuf::from(appdata);
+            }
+        }
+    }
+    legacy_data_home()
 }
 
 /// The database this run should open.
 pub fn resolve() -> Result<PathBuf, std::io::Error> {
+    #[cfg(windows)]
+    {
+        // The network mirror's paths are database keys, so the database must
+        // live at a stable absolute place: %APPDATA%. Move it there once from
+        // wherever the old lookup found it.
+        let base = data_home();
+        let mini = base.join("tunante").join("tunante.db");
+        if !mini.exists() {
+            let old_dir = legacy_data_home().join("tunante");
+            let old = old_dir.join("tunante.db");
+            if old.exists() && old != mini {
+                std::fs::create_dir_all(base.join("tunante"))?;
+                for suffix in ["", "-wal", "-shm"] {
+                    let from = old_dir.join(format!("tunante.db{suffix}"));
+                    let to = base.join("tunante").join(format!("tunante.db{suffix}"));
+                    if from.exists() {
+                        if std::fs::rename(&from, &to).is_err() {
+                            std::fs::copy(&from, &to)?;
+                        }
+                    }
+                }
+                eprintln!("base de datos movida a {}", mini.display());
+            }
+        }
+        // Earlier Windows builds never saw the Tauri database (it is under
+        // %APPDATA%, they looked elsewhere): never adopt it now.
+        std::fs::create_dir_all(base.join("tunante"))?;
+        return Ok(mini);
+    }
+    #[cfg(not(windows))]
     resolve_in(&data_home())
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn resolve_in(base: &Path) -> Result<PathBuf, std::io::Error> {
     // Where the Tauri desktop keeps it: app_data_dir for the identifier
     // com.tunante.app. Hardcoded rather than asked, because the whole point
