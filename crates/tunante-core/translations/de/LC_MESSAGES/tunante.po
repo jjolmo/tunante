@@ -1504,3 +1504,499 @@ msgstr "Alle entfernen"
 
 msgid "¿Quitarlos todos?"
 msgstr "Wirklich alle entfernen?"
+
+# Network folders (tunante-net, tunante-helper netops, netview, Network.kt)
+msgid " · {} carpetas no se pudieron leer"
+msgstr " · {} Ordner konnten nicht gelesen werden"
+
+msgid "(sin cambios)"
+msgstr "(unverändert)"
+
+msgid "1 hora"
+msgstr "1 Stunde"
+
+msgid "10 pistas"
+msgstr "10 Titel"
+
+msgid "2 pistas"
+msgstr "2 Titel"
+
+msgid "3 pistas"
+msgstr "3 Titel"
+
+msgid "4 pistas"
+msgstr "4 Titel"
+
+msgid "5 pistas"
+msgstr "5 Titel"
+
+msgid "6 horas"
+msgstr "6 Stunden"
+
+msgid "6 pistas"
+msgstr "6 Titel"
+
+msgid "7 pistas"
+msgstr "7 Titel"
+
+msgid "8 pistas"
+msgstr "8 Titel"
+
+msgid "9 pistas"
+msgstr "9 Titel"
+
+msgid "Actualización"
+msgstr "Aktualisierung"
+
+msgid "Actualización cancelada"
+msgstr "Aktualisierung abgebrochen"
+
+msgid "Actualizar"
+msgstr "Aktualisieren"
+
+msgid "Agente SSH"
+msgstr "SSH-Agent"
+
+msgid "Autenticación"
+msgstr "Authentifizierung"
+
+msgid "Añadir"
+msgstr "Hinzufügen"
+
+msgid "Añadir carpeta de red"
+msgstr "Netzwerkordner hinzufügen"
+
+msgid "Añadir carpeta de red…"
+msgstr "Netzwerkordner hinzufügen…"
+
+msgid "Caché"
+msgstr "Cache"
+
+msgid "Cargando…"
+msgstr "Lädt…"
+
+msgid "Carpeta de red…"
+msgstr "Netzwerkordner…"
+
+msgid "Carpeta remota"
+msgstr "Entfernter Ordner"
+
+msgid "Carpetas de red"
+msgstr "Netzwerkordner"
+
+msgid "Certificado no válido: {}"
+msgstr "Ungültiges Zertifikat: {}"
+
+msgid "Clave"
+msgstr "Schlüssel"
+
+msgid "Clave privada"
+msgstr "Privater Schlüssel"
+
+msgid "Comprobar cambios"
+msgstr "Auf Änderungen prüfen"
+
+msgid "Comprobar cambios cada"
+msgstr "Prüfintervall"
+
+msgid "Comprueba que la huella coincide con la del servidor (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)."
+msgstr "Prüfe, ob der Fingerabdruck mit dem des Servers übereinstimmt (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)."
+
+msgid "Con datos móviles"
+msgstr "Mit mobilen Daten"
+
+msgid "Conectado: {} carpetas y {} ficheros en {}"
+msgstr "Verbunden: {} Ordner und {} Dateien in {}"
+
+msgid "Conexión"
+msgstr "Verbindung"
+
+msgid "Confiar en este certificado"
+msgstr "Diesem Zertifikat vertrauen"
+
+msgid "Confiar y continuar"
+msgstr "Vertrauen und fortfahren"
+
+msgid "Confía solo si sabes por qué ha cambiado: lo esperado es que siga siendo el mismo."
+msgstr "Vertraue nur, wenn du weißt, warum es sich geändert hat: Normalerweise bleibt es gleich."
+
+msgid "Conserva lo guardado sin conexión"
+msgstr "Offline Gespeichertes bleibt erhalten"
+
+msgid "Contraseña"
+msgstr "Passwort"
+
+msgid "Contraseña (vacía: sin cambios)"
+msgstr "Passwort (leer: unverändert)"
+
+msgid "Descargar carpeta"
+msgstr "Ordner herunterladen"
+
+msgid "Dirección"
+msgstr "Adresse"
+
+msgid "Editar"
+msgstr "Bearbeiten"
+
+msgid "Editar carpeta de red"
+msgstr "Netzwerkordner bearbeiten"
+
+msgid "Editar conexión…"
+msgstr "Verbindung bearbeiten…"
+
+msgid "El certificado de {} ha cambiado"
+msgstr "Das Zertifikat von {} hat sich geändert"
+
+msgid "El certificado de {} no lo firma ninguna autoridad conocida"
+msgstr "Das Zertifikat von {} ist von keiner bekannten Stelle signiert"
+
+msgid "El servidor no aceptó el usuario o la contraseña"
+msgstr "Der Server hat Benutzer oder Passwort nicht akzeptiert"
+
+msgid "Elegir…"
+msgstr "Auswählen…"
+
+msgid "Elige WebDAV o SFTP"
+msgstr "Wähle WebDAV oder SFTP"
+
+msgid "Elige el fichero de la clave privada"
+msgstr "Wähle die Datei des privaten Schlüssels"
+
+msgid "En caché"
+msgstr "Im Cache"
+
+msgid "Error: {}"
+msgstr "Fehler: {}"
+
+msgid "Es normal en un NAS con certificado propio. Confía solo si coincide con el que muestra el panel del NAS."
+msgstr "Bei einem NAS mit eigenem Zertifikat ist das normal. Vertraue nur, wenn es mit dem übereinstimmt, das die Oberfläche des NAS anzeigt."
+
+msgid "Esa carpeta de red ya no existe"
+msgstr "Dieser Netzwerkordner existiert nicht mehr"
+
+msgid "Espera a que termine la actualización"
+msgstr "Warte, bis die Aktualisierung fertig ist"
+
+msgid "Falta el usuario"
+msgstr "Der Benutzer fehlt"
+
+msgid "Fichero de la clave privada"
+msgstr "Datei des privaten Schlüssels"
+
+msgid "Frase de paso"
+msgstr "Passphrase"
+
+msgid "Guardado sin conexión"
+msgstr "Offline gespeichert"
+
+msgid "Guardar sin conexión"
+msgstr "Offline speichern"
+
+msgid "Huella de la clave del servidor:"
+msgstr "Fingerabdruck des Serverschlüssels:"
+
+msgid "Huella del certificado:"
+msgstr "Fingerabdruck des Zertifikats:"
+
+msgid "Indexar en segundo plano"
+msgstr "Im Hintergrund indexieren"
+
+msgid "La carpeta está vacía en el servidor"
+msgstr "Der Ordner ist auf dem Server leer"
+
+msgid "La carpeta está vacía en el servidor. ¿Quitar sus {} pistas?"
+msgstr "Der Ordner ist auf dem Server leer. Seine {} Titel entfernen?"
+
+msgid "La carpeta remota no existe"
+msgstr "Der entfernte Ordner existiert nicht"
+
+msgid "La clave de {} ha cambiado"
+msgstr "Der Schlüssel von {} hat sich geändert"
+
+msgid "La dirección tiene que empezar por https://"
+msgstr "Die Adresse muss mit https:// beginnen"
+
+msgid "La dirección tiene que ser sftp://servidor[:puerto]/carpeta"
+msgstr "Die Adresse muss sftp://server[:port]/ordner lauten"
+
+msgid "Las carpetas de red no están disponibles"
+msgstr "Netzwerkordner sind nicht verfügbar"
+
+msgid "Leer etiquetas y duraciones sin esperar a reproducir"
+msgstr "Tags und Längen lesen, ohne auf die Wiedergabe zu warten"
+
+msgid "Libre"
+msgstr "Frei"
+
+msgid "Lo guardado sin conexión no se borra nunca para hacer sitio, aunque pase del tamaño máximo."
+msgstr "Offline Gespeichertes wird nie gelöscht, um Platz zu schaffen, auch wenn es die maximale Größe überschreitet."
+
+msgid "Ninguna carpeta de red todavía."
+msgstr "Noch keine Netzwerkordner."
+
+msgid "No se pudo conectar: {}"
+msgstr "Verbindung fehlgeschlagen: {}"
+
+msgid "No se puede guardar dentro de la caché de las carpetas de red"
+msgstr "Im Cache der Netzwerkordner kann nicht gespeichert werden"
+
+msgid "Nombre"
+msgstr "Name"
+
+msgid "Permitir HTTP sin cifrar"
+msgstr "Unverschlüsseltes HTTP erlauben"
+
+msgid "Precargar las siguientes"
+msgstr "Nächste vorladen"
+
+msgid "Primera conexión con {}"
+msgstr "Erste Verbindung mit {}"
+
+msgid "Probando…"
+msgstr "Teste…"
+
+msgid "Probar conexión"
+msgstr "Verbindung testen"
+
+msgid "Puerto"
+msgstr "Port"
+
+msgid "Quitar de sin conexión"
+msgstr "Nicht mehr offline speichern"
+
+msgid "Quitar sus pistas"
+msgstr "Seine Titel entfernen"
+
+msgid "Recordar"
+msgstr "Merken"
+
+msgid "Recordar la contraseña en este teléfono"
+msgstr "Passwort auf diesem Telefon merken"
+
+msgid "Red y caché"
+msgstr "Netzwerk und Cache"
+
+msgid "Reintentar"
+msgstr "Erneut versuchen"
+
+msgid "Revisar conexión…"
+msgstr "Verbindung prüfen…"
+
+msgid "Se guarda en el llavero del sistema."
+msgstr "Wird im Schlüsselbund des Systems gespeichert."
+
+msgid "Se guardará en un archivo de Tunante, no en el llavero del sistema"
+msgstr "Wird in einer Datei von Tunante gespeichert, nicht im Schlüsselbund des Systems"
+
+msgid "Servidor"
+msgstr "Server"
+
+msgid "Servidor nuevo: comprueba su huella antes de confiar en él"
+msgstr "Neuer Server: Prüfe seinen Fingerabdruck, bevor du ihm vertraust"
+
+msgid "Servidor y puerto"
+msgstr "Server und Port"
+
+msgid "Si no la has cambiado tú, alguien puede estar haciéndose pasar por el servidor. Confía solo si sabes por qué ha cambiado."
+msgstr "Wenn du ihn nicht selbst geändert hast, gibt sich vielleicht jemand als der Server aus. Vertraue nur, wenn du weißt, warum er sich geändert hat."
+
+msgid "Siguiente intento en {}"
+msgstr "Nächster Versuch in {}"
+
+msgid "Tamaño máximo"
+msgstr "Maximale Größe"
+
+msgid "URL"
+msgstr "URL"
+
+msgid "URL (https://…)"
+msgstr "URL (https://…)"
+
+msgid "Usuario"
+msgstr "Benutzer"
+
+msgid "Vaciar caché"
+msgstr "Cache leeren"
+
+msgid "Vaciar caché (conserva lo guardado)"
+msgstr "Cache leeren (Gespeichertes bleibt)"
+
+msgid "Vaciar caché de esta carpeta"
+msgstr "Cache dieses Ordners leeren"
+
+msgid "autenticación"
+msgstr "Authentifizierung"
+
+msgid "caché {}"
+msgstr "Cache {}"
+
+msgid "caché {} de {}"
+msgstr "Cache {} von {}"
+
+msgid "cada 15 min"
+msgstr "alle 15 Min."
+
+msgid "cada hora"
+msgstr "stündlich"
+
+msgid "cada {}"
+msgstr "alle {}"
+
+msgid "cada {} h"
+msgstr "alle {} Std."
+
+msgid "cargando…"
+msgstr "lädt…"
+
+msgid "cargando… {} %"
+msgstr "lädt… {} %"
+
+msgid "carpeta no encontrada"
+msgstr "Ordner nicht gefunden"
+
+msgid "certificado no válido"
+msgstr "ungültiges Zertifikat"
+
+msgid "clave del servidor cambiada"
+msgstr "Serverschlüssel geändert"
+
+msgid "clave del servidor sin confirmar"
+msgstr "Serverschlüssel nicht bestätigt"
+
+msgid "conectado"
+msgstr "verbunden"
+
+msgid "conectando…"
+msgstr "verbinde…"
+
+msgid "descargando"
+msgstr "lädt herunter"
+
+msgid "descargando {} %"
+msgstr "lädt herunter {} %"
+
+msgid "desde la caché"
+msgstr "aus dem Cache"
+
+msgid "en caché"
+msgstr "im Cache"
+
+msgid "en cola"
+msgstr "in der Warteschlange"
+
+msgid "en parte"
+msgstr "teilweise"
+
+msgid "error"
+msgstr "Fehler"
+
+msgid "error: {}"
+msgstr "Fehler: {}"
+
+msgid "guardado"
+msgstr "gespeichert"
+
+msgid "http:// envía la contraseña sin cifrar: usa https:// o marca «Permitir HTTP sin cifrar»"
+msgstr "http:// sendet das Passwort unverschlüsselt: Verwende https:// oder aktiviere „Unverschlüsseltes HTTP erlauben“"
+
+msgid "indexando {} %"
+msgstr "indexiere {} %"
+
+msgid "indexando…"
+msgstr "indexiere…"
+
+msgid "no guardada"
+msgstr "nicht gespeichert"
+
+msgid "nunca"
+msgstr "nie"
+
+msgid "opcional"
+msgstr "optional"
+
+msgid "si la clave tiene"
+msgstr "falls der Schlüssel eine hat"
+
+msgid "siguiente intento en {}"
+msgstr "nächster Versuch in {}"
+
+msgid "sin conexión"
+msgstr "offline"
+
+msgid "sin límite"
+msgstr "unbegrenzt"
+
+msgid "solo al abrir"
+msgstr "nur beim Öffnen"
+
+msgid "solo lo que reproduzco"
+msgstr "nur was ich abspiele"
+
+msgid "también precargar"
+msgstr "auch vorladen"
+
+msgid "vacío: se mantiene la guardada"
+msgstr "leer: die gespeicherte bleibt"
+
+msgid "{} carpetas vacías en el servidor"
+msgstr "{} leere Ordner auf dem Server"
+
+msgid "{} carpetas y {} ficheros"
+msgstr "{} Ordner und {} Dateien"
+
+msgid "{} carpetas ya no están en el servidor"
+msgstr "{} Ordner sind nicht mehr auf dem Server"
+
+msgid "{} de {}"
+msgstr "{} von {}"
+
+msgid "{} de {} · {} guardados sin conexión"
+msgstr "{} von {} · {} offline gespeichert"
+
+msgid "{} descargando"
+msgstr "{} werden heruntergeladen"
+
+msgid "{} horas"
+msgstr "{} Stunden"
+
+msgid "{} no responde ({}). Solo suena lo que está en la caché; el resto se salta."
+msgstr "{} antwortet nicht ({}). Nur was im Cache liegt, wird abgespielt; der Rest wird übersprungen."
+
+msgid "{} sin conexión. Solo suena lo guardado en el teléfono; lo demás se salta"
+msgstr "{} ist offline. Nur was auf dem Telefon gespeichert ist, wird abgespielt; der Rest wird übersprungen"
+
+msgid "{} sin conexión. Solo suena lo guardado en el teléfono; lo demás se salta."
+msgstr "{} ist offline. Nur was auf dem Telefon gespeichert ist, wird abgespielt; der Rest wird übersprungen."
+
+msgid "{} · {} guardados sin conexión"
+msgstr "{} · {} offline gespeichert"
+
+msgid "{}: sin conexión"
+msgstr "{}: offline"
+
+msgid "{}: {} pistas saltadas"
+msgstr "{}: {} Titel übersprungen"
+
+msgid "¡La clave del servidor ha cambiado! Se esperaba {}"
+msgstr "Der Serverschlüssel hat sich geändert! Erwartet wurde {}"
+
+msgid "¡La huella ha cambiado! Confía solo si sabes por qué."
+msgstr "Der Fingerabdruck hat sich geändert! Vertraue nur, wenn du weißt, warum."
+
+msgid "¿Quitar «{}»? Pulsa otra vez"
+msgstr "„{}“ entfernen? Nochmal klicken"
+
+msgid "¿Quitar?"
+msgstr "Entfernen?"
+
+msgid "¿Quitarla?"
+msgstr "Wirklich entfernen?"
+
+msgid "¿Seguro? Pulsa otra vez"
+msgstr "Sicher? Nochmal klicken"
+
+msgid "¿Vaciar la caché?"
+msgstr "Cache leeren?"
+
+msgid "＋ Añadir carpeta de red"
+msgstr "＋ Netzwerkordner hinzufügen"

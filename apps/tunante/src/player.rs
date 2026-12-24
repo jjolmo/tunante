@@ -405,7 +405,11 @@ impl Player {
     fn play_loaded(&mut self, track: Track, autoplay: bool, start_ms: u64, lease: Option<Lease>) -> Result<(), String> {
         if let Some(run) = self.skip.take() {
             if run.count > 0 {
-                self.toast = Some(format!("{}: {} pistas saltadas", run.reason, run.count));
+                self.toast = Some(
+                    tunante_core::i18n::tr("{}: {} pistas saltadas")
+                        .replacen("{}", &run.reason, 1)
+                        .replacen("{}", &run.count.to_string(), 1),
+                );
             }
         }
         let (path, hint) = (track.path.clone(), track.duration_ms);

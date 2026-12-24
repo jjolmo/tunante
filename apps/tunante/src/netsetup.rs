@@ -42,6 +42,7 @@ pub fn start(dbfile: &Path, db: &Database) -> Option<NetCache> {
         Ok(c) => {
             c.set_cap_bytes(cap_setting(db) * 1024 * 1024);
             c.set_background_allowed(background_setting(db));
+            watch_metered(c.clone());
             Some(c)
         }
         Err(e) => {

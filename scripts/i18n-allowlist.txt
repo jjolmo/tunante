@@ -6,3 +6,7 @@ las  # same
 Español  # the language's own name in the language picker: every language is listed in itself
 Música  # a candidate folder name under $HOME (picker.rs), never drawn
 Écailles  # album name in a unit test fixture (main.rs), never drawn
+CON  # Windows reserved device name (tunante-net mirror.rs), compared against file stems, never shown
+https://nas.local:5006/música/vgm  # example URL in the network folder form's placeholder (settings.slint): an address, not a sentence
+https://servidor/carpeta  # URL-shaped placeholder in the Android network folder form (Network.kt): an address pattern, not a sentence
+sftp://servidor[:puerto]/carpeta  # URL-shaped placeholder in the Android network folder form (Network.kt): an address pattern, not a sentence

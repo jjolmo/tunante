@@ -766,7 +766,7 @@ impl NetCache {
                 .unwrap_or_default();
             return Prepared::Unavailable(match state {
                 ConnState::Error(e) => format!("{name}: {e}"),
-                _ => format!("{name}: sin conexión"),
+                _ => tunante_core::i18n::tr("{}: sin conexión").replace("{}", &name),
             });
         }
         let id = self.inner.seq.fetch_add(1, Ordering::Relaxed);

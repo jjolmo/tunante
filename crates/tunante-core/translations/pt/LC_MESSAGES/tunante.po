@@ -1504,3 +1504,499 @@ msgstr "Remover todos"
 
 msgid "¿Quitarlos todos?"
 msgstr "Remover todos?"
+
+# Network folders (tunante-net, tunante-helper netops, netview, Network.kt)
+msgid " · {} carpetas no se pudieron leer"
+msgstr " · {} pastas não puderam ser lidas"
+
+msgid "(sin cambios)"
+msgstr "(sem alterações)"
+
+msgid "1 hora"
+msgstr "1 hora"
+
+msgid "10 pistas"
+msgstr "10 faixas"
+
+msgid "2 pistas"
+msgstr "2 faixas"
+
+msgid "3 pistas"
+msgstr "3 faixas"
+
+msgid "4 pistas"
+msgstr "4 faixas"
+
+msgid "5 pistas"
+msgstr "5 faixas"
+
+msgid "6 horas"
+msgstr "6 horas"
+
+msgid "6 pistas"
+msgstr "6 faixas"
+
+msgid "7 pistas"
+msgstr "7 faixas"
+
+msgid "8 pistas"
+msgstr "8 faixas"
+
+msgid "9 pistas"
+msgstr "9 faixas"
+
+msgid "Actualización"
+msgstr "Atualização"
+
+msgid "Actualización cancelada"
+msgstr "Atualização cancelada"
+
+msgid "Actualizar"
+msgstr "Atualizar"
+
+msgid "Agente SSH"
+msgstr "Agente SSH"
+
+msgid "Autenticación"
+msgstr "Autenticação"
+
+msgid "Añadir"
+msgstr "Adicionar"
+
+msgid "Añadir carpeta de red"
+msgstr "Adicionar pasta de rede"
+
+msgid "Añadir carpeta de red…"
+msgstr "Adicionar pasta de rede…"
+
+msgid "Caché"
+msgstr "Cache"
+
+msgid "Cargando…"
+msgstr "Carregando…"
+
+msgid "Carpeta de red…"
+msgstr "Pasta de rede…"
+
+msgid "Carpeta remota"
+msgstr "Pasta remota"
+
+msgid "Carpetas de red"
+msgstr "Pastas de rede"
+
+msgid "Certificado no válido: {}"
+msgstr "Certificado inválido: {}"
+
+msgid "Clave"
+msgstr "Chave"
+
+msgid "Clave privada"
+msgstr "Chave privada"
+
+msgid "Comprobar cambios"
+msgstr "Verificar alterações"
+
+msgid "Comprobar cambios cada"
+msgstr "Verificar alterações a cada"
+
+msgid "Comprueba que la huella coincide con la del servidor (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)."
+msgstr "Verifique se a impressão digital coincide com a do servidor (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)."
+
+msgid "Con datos móviles"
+msgstr "Com dados móveis"
+
+msgid "Conectado: {} carpetas y {} ficheros en {}"
+msgstr "Conectado: {} pastas e {} arquivos em {}"
+
+msgid "Conexión"
+msgstr "Conexão"
+
+msgid "Confiar en este certificado"
+msgstr "Confiar neste certificado"
+
+msgid "Confiar y continuar"
+msgstr "Confiar e continuar"
+
+msgid "Confía solo si sabes por qué ha cambiado: lo esperado es que siga siendo el mismo."
+msgstr "Confie só se souber por que mudou: o normal é que continue o mesmo."
+
+msgid "Conserva lo guardado sin conexión"
+msgstr "Mantém o que está salvo offline"
+
+msgid "Contraseña"
+msgstr "Senha"
+
+msgid "Contraseña (vacía: sin cambios)"
+msgstr "Senha (vazia: sem alterações)"
+
+msgid "Descargar carpeta"
+msgstr "Baixar a pasta"
+
+msgid "Dirección"
+msgstr "Endereço"
+
+msgid "Editar"
+msgstr "Editar"
+
+msgid "Editar carpeta de red"
+msgstr "Editar pasta de rede"
+
+msgid "Editar conexión…"
+msgstr "Editar conexão…"
+
+msgid "El certificado de {} ha cambiado"
+msgstr "O certificado de {} mudou"
+
+msgid "El certificado de {} no lo firma ninguna autoridad conocida"
+msgstr "O certificado de {} não é assinado por nenhuma autoridade conhecida"
+
+msgid "El servidor no aceptó el usuario o la contraseña"
+msgstr "O servidor não aceitou o usuário ou a senha"
+
+msgid "Elegir…"
+msgstr "Escolher…"
+
+msgid "Elige WebDAV o SFTP"
+msgstr "Escolha WebDAV ou SFTP"
+
+msgid "Elige el fichero de la clave privada"
+msgstr "Escolha o arquivo da chave privada"
+
+msgid "En caché"
+msgstr "Em cache"
+
+msgid "Error: {}"
+msgstr "Erro: {}"
+
+msgid "Es normal en un NAS con certificado propio. Confía solo si coincide con el que muestra el panel del NAS."
+msgstr "É normal em um NAS com certificado próprio. Confie só se coincidir com o que o painel do NAS mostra."
+
+msgid "Esa carpeta de red ya no existe"
+msgstr "Essa pasta de rede não existe mais"
+
+msgid "Espera a que termine la actualización"
+msgstr "Espere a atualização terminar"
+
+msgid "Falta el usuario"
+msgstr "Falta o usuário"
+
+msgid "Fichero de la clave privada"
+msgstr "Arquivo da chave privada"
+
+msgid "Frase de paso"
+msgstr "Frase secreta"
+
+msgid "Guardado sin conexión"
+msgstr "Salvo offline"
+
+msgid "Guardar sin conexión"
+msgstr "Salvar offline"
+
+msgid "Huella de la clave del servidor:"
+msgstr "Impressão digital da chave do servidor:"
+
+msgid "Huella del certificado:"
+msgstr "Impressão digital do certificado:"
+
+msgid "Indexar en segundo plano"
+msgstr "Indexar em segundo plano"
+
+msgid "La carpeta está vacía en el servidor"
+msgstr "A pasta está vazia no servidor"
+
+msgid "La carpeta está vacía en el servidor. ¿Quitar sus {} pistas?"
+msgstr "A pasta está vazia no servidor. Remover as {} faixas dela?"
+
+msgid "La carpeta remota no existe"
+msgstr "A pasta remota não existe"
+
+msgid "La clave de {} ha cambiado"
+msgstr "A chave de {} mudou"
+
+msgid "La dirección tiene que empezar por https://"
+msgstr "O endereço tem que começar com https://"
+
+msgid "La dirección tiene que ser sftp://servidor[:puerto]/carpeta"
+msgstr "O endereço tem que ser sftp://servidor[:porta]/pasta"
+
+msgid "Las carpetas de red no están disponibles"
+msgstr "As pastas de rede não estão disponíveis"
+
+msgid "Leer etiquetas y duraciones sin esperar a reproducir"
+msgstr "Ler tags e durações sem esperar a reprodução"
+
+msgid "Libre"
+msgstr "Livre"
+
+msgid "Lo guardado sin conexión no se borra nunca para hacer sitio, aunque pase del tamaño máximo."
+msgstr "O que está salvo offline nunca é apagado para liberar espaço, mesmo que passe do tamanho máximo."
+
+msgid "Ninguna carpeta de red todavía."
+msgstr "Nenhuma pasta de rede ainda."
+
+msgid "No se pudo conectar: {}"
+msgstr "Não foi possível conectar: {}"
+
+msgid "No se puede guardar dentro de la caché de las carpetas de red"
+msgstr "Não é possível salvar dentro do cache das pastas de rede"
+
+msgid "Nombre"
+msgstr "Nome"
+
+msgid "Permitir HTTP sin cifrar"
+msgstr "Permitir HTTP sem criptografia"
+
+msgid "Precargar las siguientes"
+msgstr "Pré-carregar as próximas"
+
+msgid "Primera conexión con {}"
+msgstr "Primeira conexão com {}"
+
+msgid "Probando…"
+msgstr "Testando…"
+
+msgid "Probar conexión"
+msgstr "Testar conexão"
+
+msgid "Puerto"
+msgstr "Porta"
+
+msgid "Quitar de sin conexión"
+msgstr "Remover do offline"
+
+msgid "Quitar sus pistas"
+msgstr "Remover as faixas dela"
+
+msgid "Recordar"
+msgstr "Lembrar"
+
+msgid "Recordar la contraseña en este teléfono"
+msgstr "Lembrar a senha neste telefone"
+
+msgid "Red y caché"
+msgstr "Rede e cache"
+
+msgid "Reintentar"
+msgstr "Tentar novamente"
+
+msgid "Revisar conexión…"
+msgstr "Verificar conexão…"
+
+msgid "Se guarda en el llavero del sistema."
+msgstr "Fica salva no chaveiro do sistema."
+
+msgid "Se guardará en un archivo de Tunante, no en el llavero del sistema"
+msgstr "Será salva em um arquivo do Tunante, não no chaveiro do sistema"
+
+msgid "Servidor"
+msgstr "Servidor"
+
+msgid "Servidor nuevo: comprueba su huella antes de confiar en él"
+msgstr "Servidor novo: verifique a impressão digital dele antes de confiar"
+
+msgid "Servidor y puerto"
+msgstr "Servidor e porta"
+
+msgid "Si no la has cambiado tú, alguien puede estar haciéndose pasar por el servidor. Confía solo si sabes por qué ha cambiado."
+msgstr "Se não foi você que a mudou, alguém pode estar se passando pelo servidor. Confie só se souber por que ela mudou."
+
+msgid "Siguiente intento en {}"
+msgstr "Próxima tentativa em {}"
+
+msgid "Tamaño máximo"
+msgstr "Tamanho máximo"
+
+msgid "URL"
+msgstr "URL"
+
+msgid "URL (https://…)"
+msgstr "URL (https://…)"
+
+msgid "Usuario"
+msgstr "Usuário"
+
+msgid "Vaciar caché"
+msgstr "Limpar cache"
+
+msgid "Vaciar caché (conserva lo guardado)"
+msgstr "Limpar cache (mantém o que está salvo)"
+
+msgid "Vaciar caché de esta carpeta"
+msgstr "Limpar o cache desta pasta"
+
+msgid "autenticación"
+msgstr "autenticação"
+
+msgid "caché {}"
+msgstr "cache {}"
+
+msgid "caché {} de {}"
+msgstr "cache {} de {}"
+
+msgid "cada 15 min"
+msgstr "a cada 15 min"
+
+msgid "cada hora"
+msgstr "a cada hora"
+
+msgid "cada {}"
+msgstr "a cada {}"
+
+msgid "cada {} h"
+msgstr "a cada {} h"
+
+msgid "cargando…"
+msgstr "carregando…"
+
+msgid "cargando… {} %"
+msgstr "carregando… {}%"
+
+msgid "carpeta no encontrada"
+msgstr "pasta não encontrada"
+
+msgid "certificado no válido"
+msgstr "certificado inválido"
+
+msgid "clave del servidor cambiada"
+msgstr "chave do servidor alterada"
+
+msgid "clave del servidor sin confirmar"
+msgstr "chave do servidor não confirmada"
+
+msgid "conectado"
+msgstr "conectado"
+
+msgid "conectando…"
+msgstr "conectando…"
+
+msgid "descargando"
+msgstr "baixando"
+
+msgid "descargando {} %"
+msgstr "baixando {}%"
+
+msgid "desde la caché"
+msgstr "do cache"
+
+msgid "en caché"
+msgstr "em cache"
+
+msgid "en cola"
+msgstr "na fila"
+
+msgid "en parte"
+msgstr "em parte"
+
+msgid "error"
+msgstr "erro"
+
+msgid "error: {}"
+msgstr "erro: {}"
+
+msgid "guardado"
+msgstr "salvo"
+
+msgid "http:// envía la contraseña sin cifrar: usa https:// o marca «Permitir HTTP sin cifrar»"
+msgstr "http:// envia a senha sem criptografia: use https:// ou marque «Permitir HTTP sem criptografia»"
+
+msgid "indexando {} %"
+msgstr "indexando {}%"
+
+msgid "indexando…"
+msgstr "indexando…"
+
+msgid "no guardada"
+msgstr "não salva"
+
+msgid "nunca"
+msgstr "nunca"
+
+msgid "opcional"
+msgstr "opcional"
+
+msgid "si la clave tiene"
+msgstr "se a chave tiver uma"
+
+msgid "siguiente intento en {}"
+msgstr "próxima tentativa em {}"
+
+msgid "sin conexión"
+msgstr "offline"
+
+msgid "sin límite"
+msgstr "sem limite"
+
+msgid "solo al abrir"
+msgstr "só ao abrir"
+
+msgid "solo lo que reproduzco"
+msgstr "só o que eu toco"
+
+msgid "también precargar"
+msgstr "pré-carregar também"
+
+msgid "vacío: se mantiene la guardada"
+msgstr "vazio: mantém a salva"
+
+msgid "{} carpetas vacías en el servidor"
+msgstr "{} pastas vazias no servidor"
+
+msgid "{} carpetas y {} ficheros"
+msgstr "{} pastas e {} arquivos"
+
+msgid "{} carpetas ya no están en el servidor"
+msgstr "{} pastas não estão mais no servidor"
+
+msgid "{} de {}"
+msgstr "{} de {}"
+
+msgid "{} de {} · {} guardados sin conexión"
+msgstr "{} de {} · {} salvos offline"
+
+msgid "{} descargando"
+msgstr "{} baixando"
+
+msgid "{} horas"
+msgstr "{} horas"
+
+msgid "{} no responde ({}). Solo suena lo que está en la caché; el resto se salta."
+msgstr "{} não responde ({}). Só toca o que está no cache; o resto é pulado."
+
+msgid "{} sin conexión. Solo suena lo guardado en el teléfono; lo demás se salta"
+msgstr "{} está offline. Só toca o que está salvo no telefone; o resto é pulado"
+
+msgid "{} sin conexión. Solo suena lo guardado en el teléfono; lo demás se salta."
+msgstr "{} está offline. Só toca o que está salvo no telefone; o resto é pulado."
+
+msgid "{} · {} guardados sin conexión"
+msgstr "{} · {} salvos offline"
+
+msgid "{}: sin conexión"
+msgstr "{}: offline"
+
+msgid "{}: {} pistas saltadas"
+msgstr "{}: {} faixas puladas"
+
+msgid "¡La clave del servidor ha cambiado! Se esperaba {}"
+msgstr "A chave do servidor mudou! Era esperada {}"
+
+msgid "¡La huella ha cambiado! Confía solo si sabes por qué."
+msgstr "A impressão digital mudou! Confie só se souber por quê."
+
+msgid "¿Quitar «{}»? Pulsa otra vez"
+msgstr "Remover «{}»? Clique de novo"
+
+msgid "¿Quitar?"
+msgstr "Remover?"
+
+msgid "¿Quitarla?"
+msgstr "Removê-la?"
+
+msgid "¿Seguro? Pulsa otra vez"
+msgstr "Tem certeza? Clique de novo"
+
+msgid "¿Vaciar la caché?"
+msgstr "Limpar o cache?"
+
+msgid "＋ Añadir carpeta de red"
+msgstr "＋ Adicionar pasta de rede"

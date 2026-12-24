@@ -115,6 +115,12 @@ IDENTICAL_OK = {
     # A version number with its "v": the same five characters everywhere, like
     # "v{} disponible" above.
     "v{}",
+    # Network folders, reviewed 2026-12-24: "URL" is the same acronym
+    # everywhere; English "error"; French "Libre"; Italian and Portuguese
+    # "Agente SSH"; and Portuguese, which spells the rest exactly as Spanish.
+    "URL", "URL (https://…)", "error", "error: {}", "Error: {}", "Libre",
+    "Agente SSH", "1 hora", "6 horas", "{} horas", "Editar", "Servidor",
+    "conectado", "conectando…", "indexando…", "nunca", "opcional", "{} de {}",
 }
 
 
@@ -167,11 +173,19 @@ def used_msgids() -> set[str]:
             unescape(m)
             for m in re.findall(r'@tr\(\s*"((?:[^"\\]|\\.)*)"', f.read_text("utf-8"))
         }
-    for f in sorted(SRC.glob("*.rs")):
+    # Every Rust root, not just the app: `tunante-helper` builds the network
+    # folders' messages with `tr()` too. A file that imports the helper
+    # (`use tunante_core::i18n::tr;`) calls it bare, so `tr(` counts there.
+    rust_files = sorted(
+        f for root in RUST_ROOTS for f in root.rglob("*.rs") if "/target/" not in str(f)
+    )
+    for f in rust_files:
         text = f.read_text("utf-8")
+        bare = re.search(r"\buse\s+[\w:]*i18n::(?:tr\b|\{[^}]*\btr\b)", text)
+        call = r"(?:\bi18n::tr|(?<![\w.:])tr)" if bare else r"\bi18n::tr"
         for lit, pos in strings_in_rust(text):
             before = text[max(0, pos - 300):pos]
-            if not re.search(r"i18n::tr\(\s*(?:match\s+[\w.]+\s*\{[^{}]*)?$", before):
+            if not re.search(call + r"\(\s*(?:match\s+[\w.]+\s*\{[^{}]*)?$", before):
                 continue
             # Inside `i18n::tr(match x { "k" => "v", … })` the arm *patterns* sit
             # in the same window as the arm *values*. Only the values are text;
