@@ -24,6 +24,9 @@ pub mod netops;
 pub mod scan;
 #[cfg(feature = "net")]
 pub mod scan_remote;
+#[cfg(feature = "net")]
+mod scan_index;
+pub mod server_index;
 pub mod watch;
 
 static DECODER: OnceLock<PathBuf> = OnceLock::new();

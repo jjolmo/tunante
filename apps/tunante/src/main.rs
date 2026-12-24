@@ -185,8 +185,84 @@ pub fn run_tray_scroll() {
     });
 }
 
+/// `tunante --help`.
+const USAGE: &str = "\
+Usage: tunante [OPTIONS] [FILE]
+
+  FILE                Play this file (handed to the running Tunante if there is one).
+  --index <folder>    Build or update <folder>/.tunante-index, the index a network
+                      folder imports instead of reading the files, and exit. Run it
+                      on the machine that has the music on disk. Needs
+                      tunante-decoder next to this binary (or TUNANTE_DECODER).
+  --scan <folder>     Add <folder> to the library and scan it before the window opens.
+  --update            Check for a new version, install it and exit.
+  -h, --help          Show this help.
+";
+
+/// `tunante --index <folder>`: headless, before any window, tray, D-Bus or
+/// network cache. Progress goes to stderr; the exit status says how it went.
+fn run_index(folder: &std::path::Path) -> ! {
+    let decoder = tunante_helper::decoder_path();
+    let found = decoder.is_file()
+        || std::env::var_os("PATH")
+            .is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(&decoder).is_file()));
+    if !found {
+        eprintln!(
+            "tunante --index: {} not found; install it next to this binary or set TUNANTE_DECODER",
+            decoder.display()
+        );
+        std::process::exit(3);
+    }
+    eprintln!("indexing {}…", folder.display());
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut last_shown = 0usize;
+    let started = std::time::Instant::now();
+    let result = tunante_helper::server_index::build_index(folder, &cancel, |p| {
+        if p.scanned - last_shown >= 100 || p.scanned == p.total {
+            last_shown = p.scanned;
+            eprintln!("  {}/{}  tracks {}  failed {}  {}", p.scanned, p.total, p.added, p.failed, p.current);
+        }
+    });
+    match result {
+        Ok(s) => {
+            eprintln!(
+                "wrote {}: {} files, {} tracks ({} written by this run, {} removed) in {:.1} s",
+                s.index_path.display(),
+                s.files,
+                s.tracks,
+                s.added,
+                s.removed,
+                started.elapsed().as_secs_f64()
+            );
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("tunante --index: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     debuglog::install();
+
+    // Command-line modes that never open a window: before everything else.
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
+            print!("{USAGE}");
+            return Ok(());
+        }
+        if let Some(i) = args.iter().position(|a| a == "--index") {
+            match args.get(i + 1) {
+                Some(folder) => run_index(std::path::Path::new(folder)),
+                None => {
+                    eprintln!("tunante --index needs a folder\n\n{USAGE}");
+                    std::process::exit(2);
+                }
+            }
+        }
+    }
     // Before anything else: the updater must not be able to move the answer.
     capture_relaunch_path();
 

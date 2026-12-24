@@ -101,6 +101,7 @@ pub struct NetSourceRow {
 /// harmlessly once the column exists.
 pub(super) fn migrate(conn: &rusqlite::Connection) {
     let _ = conn.execute_batch("ALTER TABLE net_sources ADD COLUMN server_url TEXT;");
+    let _ = conn.execute_batch("ALTER TABLE net_sources ADD COLUMN index_validator TEXT;");
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -252,6 +253,21 @@ impl Database {
             "UPDATE net_sources SET dir_etags_propagate = ?2 WHERE id = ?1",
             params![id, propagate],
         )?;
+        Ok(())
+    }
+
+    /// What the last import of a server index read: where it was and its
+    /// size, mtime and etag, so an unchanged index costs one request.
+    pub fn net_source_index_validator(&self, id: &str) -> Result<Option<String>, DbError> {
+        Ok(self
+            .conn
+            .query_row("SELECT index_validator FROM net_sources WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
+    pub fn set_net_source_index_validator(&self, id: &str, v: Option<&str>) -> Result<(), DbError> {
+        self.conn.execute("UPDATE net_sources SET index_validator = ?2 WHERE id = ?1", params![id, v])?;
         Ok(())
     }
 

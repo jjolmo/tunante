@@ -58,6 +58,11 @@ data class NetSource(
     val stateKind: String,
     val tracks: Int,
     val held: String,
+    /** "No hay índice en el servidor…" with how to make one, or "". */
+    val indexText: String = "",
+    /** SFTP without an index: the server can build it on request. */
+    val canBuildIndex: Boolean = false,
+    val buildingIndex: Boolean = false,
 )
 
 /** The add dialog's fields; serialised to the shape `netops::SourceForm` reads. */
@@ -267,6 +272,7 @@ class NetModel(private val ctx: Context) {
             NetSource(
                 o.optString("id"), o.optString("name"), o.optString("kind"), o.optString("url"),
                 o.optString("state"), o.optString("stateKind"), o.optInt("tracks"), o.optString("held"),
+                o.optString("indexText"), o.optBoolean("canBuildIndex"), o.optBoolean("buildingIndex"),
             )
         }
         val u = JSONObject(NativeBridge.nativeNetUsage())
@@ -281,7 +287,14 @@ class NetModel(private val ctx: Context) {
         var indexed = false
         for (i in 0 until (events?.length() ?: 0)) {
             val e = events!!.getJSONObject(i)
-            if (e.optString("type") == "removed") indexed = true
+            when (e.optString("type")) {
+                "removed", "library" -> indexed = true
+                "cleared" -> notice = tr("Caché vaciada: {} liberados").replace("{}", netBytes(e.optLong("freed")))
+                "indexBuilt" -> {
+                    val name = sources.firstOrNull { it.id == e.optString("id") }?.name ?: ""
+                    notice = if (name.isEmpty()) e.optString("message") else "$name: ${e.optString("message")}"
+                }
+            }
             if (e.optString("type") == "indexed") {
                 indexed = true
                 val name = sources.firstOrNull { it.id == e.optString("id") }?.name ?: ""
@@ -399,6 +412,13 @@ class NetModel(private val ctx: Context) {
         prefs.edit().putInt(Net.KEY_REFRESH_MIN, refreshMin).apply()
     }
 
+    /** "Crear índice en el servidor": runs on the server, ends as a tick event. */
+    fun buildIndex(id: String) {
+        val r = JSONObject(NativeBridge.nativeNetBuildIndex(id))
+        if (!r.optBoolean("ok")) notice = r.optString("error")
+        reload()
+    }
+
     fun clearCache() {
         NativeBridge.nativeNetClearCache()
         reload()
@@ -431,10 +451,10 @@ fun StateChip(text: String, kind: String) {
     ) { Label(text, fg, T.fontSmall, maxLines = 1) }
 }
 
-/** The two Ajustes groups: "Carpetas de red" and "Caché". */
+/** The network library in Ajustes: its sources, then its cache. */
 @Composable
 fun NetSettings(net: NetModel) {
-    Heading(tr("Carpetas de red"))
+    Heading(tr("Biblioteca de red"))
     var arming by remember { mutableStateOf("") }
     for (s in net.sources) {
         Row(
@@ -455,6 +475,21 @@ fun NetSettings(net: NetModel) {
                 Label(s.name, T.textPrimary, T.fontBody, maxLines = 1)
                 Label("${s.kind} · ${s.url.substringAfter("://")}", T.textSecondary, T.fontSmall, maxLines = 1)
                 if (s.held.isNotEmpty()) Label(s.held, T.warningFg, T.fontSmall)
+                if (s.indexText.isNotEmpty()) Label(s.indexText, T.textMuted, T.fontSmall)
+                if (s.canBuildIndex) {
+                    Box(
+                        Modifier
+                            .heightIn(min = T.touchTarget)
+                            .clickable(enabled = !s.buildingIndex) { net.buildIndex(s.id) },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Label(
+                            if (s.buildingIndex) tr("Creando el índice…") else tr("Crear índice en el servidor"),
+                            T.accent,
+                            T.fontSmall,
+                        )
+                    }
+                }
             }
             Box(
                 Modifier.heightIn(min = T.touchTarget).clickable { net.refresh(s.id) },

@@ -315,11 +315,15 @@ pub fn tick_banners(ui: &AppWindow, netui: &NetUi, scope: Option<&str>) {
                     .into(),
             );
             g.set_scope_held(v.held_text.clone().into());
+            g.set_scope_index(v.index_text.clone().into());
+            g.set_scope_can_build_index(v.can_build_index);
+            g.set_scope_building_index(v.building_index);
         }
         None => {
             if !g.get_scope_id().is_empty() {
                 g.set_scope_id(SharedString::new());
                 g.set_scope_held(SharedString::new());
+                g.set_scope_index(SharedString::new());
             }
         }
     }
@@ -1007,6 +1011,19 @@ pub fn wire(ui: &AppWindow, ctx: Rc<Ctx>) {
     }
     {
         let c = ctx.clone();
+        g.on_build_index(move |id| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            match c.netui.build_server_index(&c.db, &source_id(&id)) {
+                Ok(()) => sync(&ui, &c.db, &c.netui),
+                Err(e) => {
+                    ui.set_error_toast(e.into());
+                    ui.set_error_toast_age(0);
+                }
+            }
+        });
+    }
+    {
+        let c = ctx.clone();
         g.on_confirm_held(move |id| {
             let Some(ui) = c.ui.upgrade() else { return };
             // The rows go on a worker; `tick` resyncs when it is done.
@@ -1104,6 +1121,7 @@ pub fn wire(ui: &AppWindow, ctx: Rc<Ctx>) {
         let c = ctx.clone();
         g.on_clear_cache(move || {
             let Some(ui) = c.ui.upgrade() else { return };
+            ui.global::<Net>().set_cache_cleared_text(tr("Vaciando…").into());
             c.netui.clear_cache();
             sync(&ui, &c.db, &c.netui);
             c.repaint_rows();
@@ -1140,6 +1158,18 @@ pub fn tick(ui: &AppWindow, ctx: &Ctx, t: &netui::NetTick, scope: Option<&str>) 
             None => log::info!("red: {id} quitada"),
         }
         ctx.sources_moved(ui);
+    }
+    if let Some(freed) = t.cache_cleared {
+        ui.global::<Net>().set_cache_cleared_text(tr("Caché vaciada: {} liberados").replace("{}", &human(freed)).into());
+    }
+    for (id, ok, message) in &t.index_built {
+        let name = source_by_id(id).map(|v| v.name).unwrap_or_default();
+        if *ok {
+            log::info!("red: {id}: {message}");
+        } else {
+            ui.set_error_toast(format!("{name}: {message}").into());
+            ui.set_error_toast_age(0);
+        }
     }
     for (_, result) in &t.held_removed {
         match result {

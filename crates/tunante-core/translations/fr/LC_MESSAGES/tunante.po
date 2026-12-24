@@ -2027,3 +2027,48 @@ msgstr "Vous allez ajouter le serveur entier et tout ce qu’il contient. Tout s
 
 msgid "Vas a añadir el servidor entero: {} carpetas y todo lo que contienen. Se indexará todo."
 msgstr "Vous allez ajouter le serveur entier : {} dossiers et tout ce qu’ils contiennent. Tout sera indexé."
+
+msgid "Caché vaciada: {} liberados"
+msgstr "Cache vidé : {} libérés"
+
+msgid "Creando el índice…"
+msgstr "Création de l’index…"
+
+msgid "Crear índice en el servidor"
+msgstr "Créer l’index sur le serveur"
+
+msgid "Descargar en segundo plano"
+msgstr "Télécharger en arrière-plan"
+
+msgid "El servidor no tiene tunante instalado"
+msgstr "Tunante n’est pas installé sur le serveur"
+
+msgid "El índice no se pudo crear: {}"
+msgstr "Impossible de créer l’index : {}"
+
+msgid "Ha cambiado o ya no está en el servidor; se arreglará en la próxima actualización"
+msgstr "Le fichier a changé ou n’est plus sur le serveur ; la prochaine actualisation corrigera cela"
+
+msgid "No hay índice en el servidor: solo se ven los nombres hasta que suena cada pista. Para crearlo, ejecuta «tunante --index <carpeta>» en el equipo que tiene los ficheros; escribe <carpeta>/.tunante-index."
+msgstr "Il n’y a pas d’index sur le serveur : seuls les noms s’affichent jusqu’à ce que chaque piste soit lue. Pour le créer, lancez « tunante --index <dossier> » sur la machine qui a les fichiers ; cela écrit <dossier>/.tunante-index."
+
+msgid "No hay índice en el servidor: solo se ven los nombres hasta que suena cada pista. Pulsa «Crear índice en el servidor», o ejecuta allí «tunante --index <carpeta>»."
+msgstr "Il n’y a pas d’index sur le serveur : seuls les noms s’affichent jusqu’à ce que chaque piste soit lue. Appuyez sur « Créer l’index sur le serveur », ou lancez-y « tunante --index <dossier> »."
+
+msgid "Precargar las siguientes de la cola y bajar lo guardado sin conexión sin esperar a reproducir"
+msgstr "Précharger les pistes suivantes de la file et récupérer ce qui est gardé hors ligne sans attendre la lecture"
+
+msgid "Solo un servidor SFTP puede crear su índice desde aquí"
+msgstr "Seul un serveur SFTP peut créer son index d’ici"
+
+msgid "Vaciando…"
+msgstr "Vidage…"
+
+msgid "Índice creado en el servidor"
+msgstr "Index créé sur le serveur"
+
+msgid "Índice del servidor sin cambios"
+msgstr "Index du serveur inchangé"
+
+msgid "Biblioteca de red"
+msgstr "Bibliothèque réseau"

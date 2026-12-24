@@ -132,6 +132,8 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetSources(
                         "state": s.state_text, "stateKind": kind_word(s.state_kind),
                         "tracks": s.track_count, "mirrorRoot": s.mirror_root,
                         "refreshing": s.refreshing, "held": s.held_text,
+                        "noIndex": s.no_index, "indexText": s.index_text,
+                        "canBuildIndex": s.can_build_index, "buildingIndex": s.building_index,
                     })
                 })
                 .collect();
@@ -278,6 +280,25 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetRefresh(
     if let (Ok(id), Some(ops)) = (jstring_to_string(&mut env, &id), ops()) {
         ops.retry(&id);
     }
+}
+
+/// "Crear índice en el servidor" (SFTP): `{ok}` or `{ok:false, error}`.
+/// The answer arrives as an `indexBuilt` event of `nativeNetTick`.
+#[no_mangle]
+pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetBuildIndex(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: JString,
+) -> jni::sys::jstring {
+    let out = (|| -> Result<String, String> {
+        let id = jstring_to_string(&mut env, &id)?;
+        with_ops_db!("nativeNetBuildIndex", |ops, db| {
+            ops.build_server_index(db, &id)?;
+            Ok(json!({ "ok": true }).to_string())
+        })
+    })()
+    .unwrap_or_else(fail);
+    reply(&env, out)
 }
 
 /// Hand a stored secret over for this process. Call before
@@ -519,6 +540,7 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetTick(
             if NO_DOWNLOADS.load(Ordering::Relaxed) {
                 // On mobile data with "nada": reconnect backoff only, no indexing.
                 ops.cache().tick();
+                ops.probe_played();
             } else {
                 let interval = (refresh_min > 0).then(|| Duration::from_secs(refresh_min as u64 * 60));
                 ops.tick(interval);
@@ -542,7 +564,11 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetTick(
                     netops::OpsEvent::HeldRemoved { id, result } => {
                         json!({ "type": "held", "id": id, "ok": result.is_ok(), "error": result.err() })
                     }
-                    netops::OpsEvent::CacheCleared => json!({ "type": "cleared" }),
+                    netops::OpsEvent::CacheCleared { freed } => json!({ "type": "cleared", "freed": freed }),
+                    netops::OpsEvent::LibraryChanged => json!({ "type": "library" }),
+                    netops::OpsEvent::IndexBuilt { id, ok, message } => {
+                        json!({ "type": "indexBuilt", "id": id, "ok": ok, "message": message })
+                    }
                 })
                 .collect();
             let dirty = ops.cache().take_dirty() || !events.is_empty();

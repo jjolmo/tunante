@@ -202,9 +202,26 @@ impl RemoteFs for Sftp {
             }
         })
     }
+
+    fn exec(&self, command: &str, timeout: Duration) -> Result<(i32, String), NetError> {
+        let command = command.to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.submit(move |inner| async move {
+            let r = tokio::time::timeout(timeout, inner.exec(command))
+                .await
+                .unwrap_or_else(|_| Err(NetError::Offline("the command timed out".into())));
+            let _ = tx.send(r);
+        })?;
+        rx.recv().map_err(|_| stopped())?
+    }
 }
 
 impl Sftp {
+    /// The folder this connection is rooted at, as the server spells it.
+    pub fn root(&self) -> &str {
+        &self.root
+    }
+
     fn remote(&self, rel: &str) -> String {
         remote_path(&self.root, rel)
     }
@@ -356,6 +373,39 @@ impl Inner {
         let s = c.sftp.clone();
         *g = Some(c);
         Ok((s, true))
+    }
+
+    /// Run `command` in a session channel of the live connection.
+    async fn exec(&self, command: String) -> Result<(i32, String), NetError> {
+        /// Output kept: the tail, which is where an error lands.
+        const KEEP: usize = 8 * 1024;
+        self.session().await?;
+        let mut ch = {
+            let g = self.conn.lock().await;
+            let c = g.as_ref().ok_or_else(stopped)?;
+            c.handle.channel_open_session().await.map_err(ssh_err)?
+        };
+        ch.exec(true, command).await.map_err(ssh_err)?;
+        let mut out: Vec<u8> = Vec::new();
+        let mut status: Option<u32> = None;
+        while let Some(msg) = ch.wait().await {
+            match msg {
+                russh::ChannelMsg::Data { data } | russh::ChannelMsg::ExtendedData { data, .. } => {
+                    out.extend_from_slice(&data);
+                    if out.len() > KEEP * 2 {
+                        out.drain(..out.len() - KEEP);
+                    }
+                }
+                russh::ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                russh::ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        if out.len() > KEEP {
+            out.drain(..out.len() - KEEP);
+        }
+        let text = String::from_utf8_lossy(&out).into_owned();
+        Ok((status.map(|s| s as i32).unwrap_or(-1), text))
     }
 
     async fn drop_session(&self, stale: &Arc<SftpSession>) {

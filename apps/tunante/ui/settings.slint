@@ -288,7 +288,7 @@ component Note inherits Text {
 }
 
 export component DesktopSettings inherits Rectangle {
-    // 0 General · 1 Biblioteca · 2 Red y caché · 3 Carátulas · 4 DSP ·
+    // 0 General · 1 Biblioteca · 2 Biblioteca de red · 3 Carátulas · 4 DSP ·
     // 5 Apariencia · 6 Atajos · 7 Acerca de
     property <int> tab: 0;
 
@@ -543,7 +543,7 @@ export component DesktopSettings inherits Rectangle {
                         spacing: 1px;
                         NavItem { label: @tr("General"); active: root.tab == 0; clicked => { root.tab = 0; } }
                         NavItem { label: @tr("Biblioteca"); active: root.tab == 1; clicked => { root.tab = 1; } }
-                        NavItem { label: @tr("Red y caché"); active: root.tab == 2; clicked => { root.tab = 2; } }
+                        NavItem { label: @tr("Biblioteca de red"); active: root.tab == 2; clicked => { root.tab = 2; } }
                         NavItem { label: @tr("Carátulas"); active: root.tab == 3; clicked => { root.tab = 3; } }
                         NavItem { label: @tr("DSP"); active: root.tab == 4; clicked => { root.tab = 4; } }
                         NavItem { label: @tr("Apariencia"); active: root.tab == 5; clicked => { root.tab = 5; } }
@@ -740,11 +740,6 @@ export component DesktopSettings inherits Rectangle {
                                             clicked => { root.add-folder(); }
                                         }
                                         Push {
-                                            label: @tr("Añadir carpeta de red…");
-                                            enabled: Net.available;
-                                            clicked => { Net.open-add(); }
-                                        }
-                                        Push {
                                             label: @tr("Volver a analizar");
                                             clicked => { root.rescan(); }
                                         }
@@ -872,7 +867,7 @@ export component DesktopSettings inherits Rectangle {
                                 }
                             }
 
-                            // ===== Red y caché =====
+                            // ===== Biblioteca de red =====
                             if root.tab == 2: VerticalLayout {
                                 spacing: 18px;
                                 Group {
@@ -996,12 +991,12 @@ export component DesktopSettings inherits Rectangle {
                                         }
                                     }
                                     Check {
-                                        label: @tr("Indexar en segundo plano");
+                                        label: @tr("Descargar en segundo plano");
                                         checked: Net.background;
                                         toggled => { Net.toggle-background(); }
                                     }
                                     Note {
-                                        text: @tr("Leer etiquetas y duraciones sin esperar a reproducir");
+                                        text: @tr("Precargar las siguientes de la cola y bajar lo guardado sin conexión sin esperar a reproducir");
                                         height: 18px;
                                     }
                                     Note {
@@ -1016,7 +1011,10 @@ export component DesktopSettings inherits Rectangle {
                                             armed-label: @tr("¿Vaciar la caché?");
                                             fired => { Net.clear-cache(); }
                                         }
-                                        Note { text: @tr("Conserva lo guardado sin conexión") + " · " + Net.cache-dir; }
+                                        Note {
+                                            text: Net.cache-cleared-text != "" ? Net.cache-cleared-text
+                                                : @tr("Conserva lo guardado sin conexión") + " · " + Net.cache-dir;
+                                        }
                                         Push {
                                             label: @tr("Abrir carpeta");
                                             clicked => { Net.open-cache-dir(); }

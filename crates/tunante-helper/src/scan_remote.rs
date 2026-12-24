@@ -1,50 +1,35 @@
-//! Indexing a network source: list the remote tree into `net_dirs` and
-//! `net_files`, give single-track files a stub row at once, then probe files
-//! through the mirror in the background. See `docs/network-folder-plan.md` §3.
+//! Indexing a network source. With a server index (`.tunante-index`, written
+//! by `tunante --index` on the machine that has the files) the index is the
+//! listing: see [`crate::scan_index`]. Without one, the tree is listed into
+//! `net_dirs` and `net_files` and every track file gets a names-only row.
+//! Nothing here downloads a music file: tags and durations of an unindexed
+//! file come from [`probe_played`], once it was played or pinned.
+//! See `docs/network-folder-plan.md` §3.
 //!
 //! Nothing here ever deletes on a doubtful listing: a folder that failed to
 //! list keeps its rows, and a folder that lists empty or vanished while it
 //! had tracks is held until the user confirms ([`confirm_remove_dirs`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use tunante_core::db::models::Track;
-use tunante_core::db::net::{NetDirRow, NetFileRow};
+use tunante_core::db::net::{NetDirRow, NetFileRow, NetSourceRow};
 use tunante_core::db::Database;
 use tunante_core::vgm_path;
 use tunante_net::backend::{join, parent};
-use tunante_net::cache::{NetCache, Priority};
-use tunante_net::companions::{self, Family};
-use tunante_net::{mirror, NetError, RemoteFs, Validator};
+use tunante_net::cache::NetCache;
+use tunante_net::{mirror, NetError, RemoteFs};
 
-use crate::scan::{flavor_with_sidecar, PROBE_TIMEOUT};
+use crate::scan::{flavor_of, PROBE_TIMEOUT};
 use crate::ProbeOpts;
 
 /// Prefix of the error returned when the source root lists nothing while it
 /// had tracks. Nothing is removed until [`confirm_remove_dirs`] with `""`.
 pub const EMPTY_ROOT: &str = "remote folder lists nothing";
-
-/// Plain files above this get a sparse probe copy instead of a download.
-const SPARSE_MIN: u64 = 4 * 1024 * 1024;
-/// A vgmstream container's header lives at the front (and a few formats keep
-/// tables at the end): this much of each is what its probe reads.
-const VGM_HEAD: u64 = 2 * 1024 * 1024;
-const VGM_TAIL: u64 = 512 * 1024;
-const HEAD: u64 = 512 * 1024;
-const TAIL: u64 = 256 * 1024;
-/// Ceiling for a head extended to a huge ID3v2 tag or FLAC picture block.
-const HEAD_MAX: u64 = 32 * 1024 * 1024;
-/// Transfers at once, as the cache allows per source.
-const PROBE_WORKERS: usize = 2;
-/// Keep indexing downloads only while the cache stays under this share of the cap.
-const KEEP_BELOW: f64 = 0.8;
+pub use crate::scan_index::NO_INDEX;
 
 /// A folder whose tracks are kept although the server no longer shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,24 +50,31 @@ pub struct ScanSummary {
     /// Empty or vanished folders that had tracks: the UI asks before removing.
     pub held_dirs: Vec<HeldDir>,
     pub stubs_added: usize,
-    pub probed: usize,
-    pub probe_failed: usize,
     pub removed_tracks: usize,
     pub cancelled: bool,
+    /// Where the server index was found ("" for the source's own folder,
+    /// else the server folder that holds it); `None` without one.
+    pub index_at: Option<String>,
+    /// The index had not changed since the last import: nothing was done.
+    pub index_unchanged: bool,
+    /// Track files whose rows came from the index.
+    pub index_matched: usize,
+    /// Track files the index lists without usable rows (not probed on the
+    /// server, or probed at another size): names-only rows.
+    pub index_stale: usize,
 }
 
 /// Index one source. `on_progress(done, total)` counts directories while
-/// listing, then files while probing.
+/// listing, or files while importing an index.
 pub fn scan_remote(
     db: &Database,
     cache: &NetCache,
     source_id: &str,
-    opts: &ProbeOpts,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(u32, u32),
 ) -> Result<ScanSummary, String> {
     cache.set_indexing(source_id, 0, 0);
-    let result = run(db, cache, source_id, opts, cancel, &mut on_progress);
+    let result = run(db, cache, source_id, cancel, &mut on_progress);
     cache.reload_index(source_id);
     cache.clear_indexing(source_id);
     result
@@ -159,21 +151,28 @@ pub fn confirm_remove_dirs(db: &Database, source_id: &str, dirs: &[String]) -> R
 
 // ------------------------------------------------------------------ helpers
 
-/// Bounded write transactions: 200 rows or 250 ms, so neither the UI's
-/// connection nor the cache's (5 s busy timeout) waits long on this one.
-struct Batch<'a> {
+/// Bounded write transactions, so neither the UI's connection nor the
+/// cache's (5 s busy timeout) waits long on this one.
+pub(crate) struct Batch<'a> {
     db: &'a Database,
     open: bool,
-    rows: usize,
+    pub(crate) rows: usize,
     started: Instant,
+    max_rows: usize,
+    max_time: Duration,
 }
 
 impl<'a> Batch<'a> {
-    fn new(db: &'a Database) -> Self {
-        Batch { db, open: false, rows: 0, started: Instant::now() }
+    /// 100 rows or 50 ms: the listing, which waits on the network between.
+    pub(crate) fn new(db: &'a Database) -> Self {
+        Self::with_limits(db, 100, Duration::from_millis(50))
     }
 
-    fn write(&mut self) {
+    pub(crate) fn with_limits(db: &'a Database, max_rows: usize, max_time: Duration) -> Self {
+        Batch { db, open: false, rows: 0, started: Instant::now(), max_rows, max_time }
+    }
+
+    pub(crate) fn write(&mut self) {
         if !self.open {
             self.open = self.db.begin().is_ok();
             self.rows = 0;
@@ -184,13 +183,13 @@ impl<'a> Batch<'a> {
 
     /// Short transactions only: the UI's own connection writes too (the
     /// session, settings), and SQLite makes it sleep while one is open.
-    fn maybe_commit(&mut self) {
-        if self.open && (self.rows >= 100 || self.started.elapsed() > Duration::from_millis(50)) {
+    pub(crate) fn maybe_commit(&mut self) {
+        if self.open && (self.rows >= self.max_rows || self.started.elapsed() > self.max_time) {
             self.commit();
         }
     }
 
-    fn commit(&mut self) {
+    pub(crate) fn commit(&mut self) {
         if self.open {
             let _ = self.db.commit();
             self.open = false;
@@ -205,24 +204,20 @@ impl Drop for Batch<'_> {
 }
 
 /// An absolute mirror path from the mirror root and a '/'-separated relative one.
-fn abs(root: &Path, rel: &str) -> PathBuf {
+pub(crate) fn abs(root: &Path, rel: &str) -> PathBuf {
     rel.split('/').filter(|c| !c.is_empty()).fold(root.to_path_buf(), |p, c| p.join(c))
 }
 
-fn name_of(rel: &str) -> &str {
+pub(crate) fn name_of(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
 
 /// Whether `rel` lies in `dir` or below it ("" is the root).
-fn in_subtree(rel: &str, dir: &str) -> bool {
+pub(crate) fn in_subtree(rel: &str, dir: &str) -> bool {
     dir.is_empty() || rel.len() > dir.len() && rel.starts_with(dir) && rel.as_bytes()[dir.len()] == b'/'
 }
 
-fn is_blocked(rel: &str, blocked: &[String]) -> bool {
-    blocked.iter().any(|b| in_subtree(rel, b))
-}
-
-fn ext_of(name: &str) -> String {
+pub(crate) fn ext_of(name: &str) -> String {
     Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
@@ -230,14 +225,14 @@ fn ext_of(name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn stem_of(name: &str) -> &str {
+pub(crate) fn stem_of(name: &str) -> &str {
     match name.rfind('.') {
         Some(i) if i > 0 => &name[..i],
         _ => name,
     }
 }
 
-fn write_tombstones(db: &Database, source_id: &str, row: &NetFileRow) {
+pub(crate) fn write_tombstones(db: &Database, source_id: &str, row: &NetFileRow) {
     let Some(remote) = &row.remote_path else { return };
     let name = name_of(remote);
     for (path, rating) in db.rated_rows_for_file(&row.path).unwrap_or_default() {
@@ -247,7 +242,7 @@ fn write_tombstones(db: &Database, source_id: &str, row: &NetFileRow) {
 }
 
 /// Give back kept ratings to rows that did not exist before.
-fn apply_tombstones(db: &Database, source_id: &str, row: &NetFileRow, new_paths: &[String]) {
+pub(crate) fn apply_tombstones(db: &Database, source_id: &str, row: &NetFileRow, new_paths: &[String]) {
     if new_paths.is_empty() {
         return;
     }
@@ -264,49 +259,6 @@ fn apply_tombstones(db: &Database, source_id: &str, row: &NetFileRow, new_paths:
             let _ = db.set_rating_by_path(&path, rating);
         }
     }
-}
-
-/// The remote stamp (§3.2): size, the newest mtime of the file and the listed
-/// companions its probe reads, and the flavor with the sidecar question
-/// answered from the listing. Returns the stamp and its key for
-/// `probe_failed_stamp`.
-fn remote_stamp(row: &NetFileRow, siblings: &HashMap<String, &NetFileRow>, opts: &ProbeOpts) -> ((i64, i64, i64), String) {
-    let remote = row.remote_path.as_deref().unwrap_or_default();
-    let name = name_of(remote);
-    let stem = stem_of(name);
-    let ext = ext_of(name);
-    let m3u = [format!("{stem}.m3u"), format!("{name}.m3u")];
-    let has_sidecar = m3u.iter().any(|n| siblings.contains_key(n));
-    let mut parts: Vec<&NetFileRow> = vec![row];
-    parts.extend(m3u.iter().filter_map(|n| siblings.get(n).copied()));
-    let mut ci_wanted = vec![format!("{name}.txth"), format!(".{ext}.txth"), ".txth".to_string()];
-    match ext.as_str() {
-        "acb" => ci_wanted.push(format!("{stem}.awb")),
-        "awb" => ci_wanted.push(format!("{stem}.acb")),
-        _ => {}
-    }
-    for w in &ci_wanted {
-        if let Some((_, r)) = siblings.iter().find(|(n, _)| n.eq_ignore_ascii_case(w)) {
-            parts.push(r);
-        }
-    }
-    let mtime = match parts.iter().filter_map(|r| r.mtime).max() {
-        Some(m) => m,
-        None => {
-            // No mtimes at all: a hash of the etags stands in.
-            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-            for r in &parts {
-                for b in r.etag.as_deref().unwrap_or("").bytes().chain(std::iter::once(0)) {
-                    h ^= b as u64;
-                    h = h.wrapping_mul(0x100_0000_01b3);
-                }
-            }
-            h as i64
-        }
-    };
-    let flavor = flavor_with_sidecar(opts, has_sidecar);
-    let stamp = (row.size, mtime, flavor);
-    (stamp, format!("{}:{}:{}", stamp.0, stamp.1, stamp.2))
 }
 
 /// Names the readers fall back to, mapped from mirror names to remote ones.
@@ -339,7 +291,7 @@ impl Names {
     }
 }
 
-fn remote_parent_name(remote: &str, source_name: &str) -> String {
+pub(crate) fn remote_parent_name(remote: &str, source_name: &str) -> String {
     let p = parent(remote);
     if p.is_empty() {
         source_name.to_string()
@@ -354,7 +306,6 @@ fn run(
     db: &Database,
     cache: &NetCache,
     source_id: &str,
-    opts: &ProbeOpts,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(u32, u32),
 ) -> Result<ScanSummary, String> {
@@ -364,40 +315,24 @@ fn run(
         .ok_or("unknown network source")?;
     let fs = cache.fs(source_id).map_err(|e| e.to_string())?;
     let mut summary = ScanSummary::default();
+    match crate::scan_index::find(&fs, &src).map_err(|e| e.to_string())? {
+        Some(found) => {
+            crate::scan_index::import(db, cache, &src, found, cancel, on_progress, &mut summary)?;
+            return Ok(summary);
+        }
+        None => {
+            log::info!("net scan: {}: no server index; listing the folders (names only)", src.name);
+            let _ = db.set_net_source_index_validator(source_id, Some(crate::scan_index::NO_INDEX));
+        }
+    }
     log::info!("net scan: {}: listing starts", src.name);
-    let blocked = list_tree(db, cache, &*fs, &src, cancel, on_progress, &mut summary)?;
+    list_tree(db, cache, &*fs, &src, cancel, on_progress, &mut summary)?;
     log::info!(
-        "net scan: {}: listing ends: {} folders listed, {} failed, {} held, {} files",
-        src.name, summary.dirs_listed, summary.failed_dirs.len(), summary.held_dirs.len(), summary.files_listed
+        "net scan: {}: listing ends: {} folders listed, {} failed, {} held, {} files, {} names-only rows added",
+        src.name, summary.dirs_listed, summary.failed_dirs.len(), summary.held_dirs.len(), summary.files_listed,
+        summary.stubs_added
     );
-    if summary.cancelled {
-        return Ok(summary);
-    }
-    cache.reload_index(source_id);
-    art_pass(db, cache, source_id, cancel);
-    probe_pass(db, cache, &*fs, &src, opts, cancel, &blocked, on_progress, &mut summary);
     Ok(summary)
-}
-
-/// §3.3: fetch each folder's chosen image, up to 5 MB, only while the cache
-/// is under 80 % of its cap, and never again once it was evicted (the grid
-/// asks for it then). `last_used_at` marks "fetched once".
-fn art_pass(db: &Database, cache: &NetCache, source_id: &str, cancel: &AtomicBool) {
-    const ART_MAX: i64 = 5 * 1024 * 1024;
-    let rows = db.net_files(source_id).unwrap_or_default();
-    for row in rows.iter().filter(|r| r.role == "art" && !r.cached && r.last_used_at.is_none() && r.size <= ART_MAX) {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        let cap = cache.cap_bytes();
-        if cap > 0 && cache.usage().0 >= cap / 10 * 8 {
-            return;
-        }
-        if cache.fetch_file_blocking(&row.path, tunante_net::cache::Priority::Index, cancel).is_ok() {
-            let _ = db.touch_net_files(std::slice::from_ref(&row.path));
-        }
-    }
-    cache.reload_index(source_id);
 }
 
 struct DirJob {
@@ -608,34 +543,11 @@ fn list_tree(
                 log::warn!("net scan: {}: {err}", e.path);
             }
 
-            // Tier 1: a stub for single-track formats with no row yet.
-            let ext = ext_of(name);
-            if role == "track"
-                && vgm_path::is_single_track_extension(&ext)
-                && db.track_paths_for_file(&path).map(|v| v.is_empty()).unwrap_or(false)
-            {
-                let stem = stem_of(name);
-                let (title, track_number) = if vgm_path::parses_title_from_name(&ext) {
-                    vgm_path::title_and_track_from_stem(stem)
-                } else {
-                    (stem.to_string(), None)
-                };
-                let stub = Track {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    path: path.clone(),
-                    title,
-                    album: remote_parent_name(&e.path, &src.name),
-                    track_number,
-                    duration_ms: 0,
-                    codec: vgm_path::codec_from_extension(Path::new(name)),
-                    file_size: e.size as i64,
-                    modified_at: e.mtime.unwrap_or(0),
-                    ..Default::default()
-                };
+            // A names-only row for every track file with none yet.
+            if role == "track" && db.track_paths_for_file(&path).map(|v| v.is_empty()).unwrap_or(false) {
                 batch.write();
-                if db.insert_track(&stub).is_ok() {
+                if add_stub(db, src, &row) {
                     summary.stubs_added += 1;
-                    apply_tombstones(db, source_id, &row, &[path.clone()]);
                 }
             }
             batch.maybe_commit();
@@ -711,251 +623,128 @@ fn list_tree(
     Ok(blocked)
 }
 
-/// Remove `dir` and its subfolders bottom-up, as far as they are empty.
-fn remove_empty_dirs(dir: &Path) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                remove_empty_dirs(&e.path());
-            }
-        }
+/// The row a track file has until it is played (or an index describes it):
+/// its name, its folder, its codec, no duration. One row at the base path
+/// even for formats that hold subsongs.
+pub(crate) fn names_only_track(row: &NetFileRow, source_name: &str) -> Track {
+    let remote = row.remote_path.as_deref().unwrap_or_default();
+    let name = name_of(remote);
+    let ext = ext_of(name);
+    let stem = stem_of(name);
+    let (title, track_number) = if vgm_path::parses_title_from_name(&ext) {
+        vgm_path::title_and_track_from_stem(stem)
+    } else {
+        (stem.to_string(), None)
+    };
+    Track {
+        id: uuid::Uuid::new_v4().to_string(),
+        path: row.path.clone(),
+        title,
+        album: remote_parent_name(remote, source_name),
+        track_number,
+        duration_ms: 0,
+        codec: vgm_path::codec_from_extension(Path::new(name)),
+        file_size: row.size,
+        modified_at: row.mtime.unwrap_or(0),
+        ..Default::default()
     }
-    let _ = std::fs::remove_dir(dir);
 }
 
-// ------------------------------------------------------------------ tier 2
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sparse {
-    /// Download the file set and probe it.
-    No,
-    /// A big plain file: head (tags) + tail, keeps its stub on failure.
-    Plain,
-    /// A big stand-alone vgmstream container: head + tail; on failure the
-    /// whole file is fetched right away, since these formats have no stub.
-    Vgm,
+/// Insert a names-only row for `row` and give back kept ratings.
+pub(crate) fn add_stub(db: &Database, src: &NetSourceRow, row: &NetFileRow) -> bool {
+    if db.insert_track(&names_only_track(row, &src.name)).is_err() {
+        return false;
+    }
+    apply_tombstones(db, &src.id, row, std::slice::from_ref(&row.path));
+    true
 }
 
-struct ProbeJob {
-    row: NetFileRow,
+/// Make `tracks` the rows of one mirror file: insert them (ids kept by
+/// path), move playlist entries from a names-only row at the base path to
+/// the first subsong before that row goes, remove rows the file no longer
+/// has, give back kept ratings and stamp the file. `existing` is the file's
+/// track paths before. Returns false if a row did not go in (not stamped).
+pub(crate) fn replace_file_rows(
+    db: &Database,
+    source_id: &str,
+    row: &NetFileRow,
+    tracks: Vec<Track>,
+    existing: &[String],
     stamp: (i64, i64, i64),
-    key: String,
-    sparse: Sparse,
-}
-
-enum Outcome {
-    Probed(Vec<serde_json::Value>),
-    ProbeFailed(String),
-    /// The sparse copy told nothing useful: keep the stub, probe when cached.
-    NeedsFull,
-    Fetch(NetError),
-}
-
-#[allow(clippy::too_many_arguments)]
-/// The probe pass's listing, as the companion rules see it.
-struct ByDir<'a, 'b>(&'a HashMap<String, HashMap<String, &'b NetFileRow>>);
-
-impl companions::Listing for ByDir<'_, '_> {
-    fn exists(&self, rel: &str) -> bool {
-        self.0.get(parent(rel)).is_some_and(|d| d.contains_key(name_of(rel)))
-    }
-    fn files_in(&self, dir: &str) -> Vec<String> {
-        self.0.get(dir).map(|d| d.keys().cloned().collect()).unwrap_or_default()
-    }
-    fn dir_total_size(&self, dir: &str) -> u64 {
-        self.0.get(dir).map(|d| d.values().map(|r| r.size.max(0) as u64).sum()).unwrap_or(0)
-    }
-}
-
-fn probe_pass(
-    db: &Database,
-    cache: &NetCache,
-    fs: &dyn RemoteFs,
-    src: &tunante_core::db::net::NetSourceRow,
-    opts: &ProbeOpts,
-    cancel: &AtomicBool,
-    blocked: &[String],
-    on_progress: &mut dyn FnMut(u32, u32),
-    summary: &mut ScanSummary,
-) {
-    let source_id = src.id.as_str();
-    let rows = db.net_files(source_id).unwrap_or_default();
-    let mut by_dir: HashMap<String, HashMap<String, &NetFileRow>> = HashMap::new();
-    for r in &rows {
-        if let Some(remote) = &r.remote_path {
-            by_dir
-                .entry(parent(remote).to_string())
-                .or_default()
-                .insert(name_of(remote).to_string(), r);
-        }
-    }
-    let was_cached: HashMap<String, bool> = rows.iter().map(|r| (r.path.clone(), r.cached)).collect();
-    let listing = ByDir(&by_dir);
-
-    let mut jobs: Vec<ProbeJob> = Vec::new();
-    let (mut n_blocked, mut n_stamped, mut n_failed_before) = (0usize, 0usize, 0usize);
-    for r in &rows {
-        let Some(remote) = &r.remote_path else { continue };
-        if r.role != "track" {
-            continue;
-        }
-        if is_blocked(remote, blocked) {
-            n_blocked += 1;
-            continue;
-        }
-        let siblings = &by_dir[parent(remote)];
-        let (stamp, key) = remote_stamp(r, siblings, opts);
-        let stamped = db.scan_stamp(&r.path).ok().flatten() == Some(stamp);
-        if stamped {
-            n_stamped += 1;
-            continue;
-        }
-        let failed_same = r.probe_failed_stamp.as_deref() == Some(key.as_str());
-        if failed_same && !(r.needs_full_probe && r.cached) {
-            n_failed_before += 1;
-            continue;
-        }
-        let big = r.size as u64 > SPARSE_MIN && !r.cached;
-        let sparse = match companions::family(remote) {
-            Family::Plain if big => Sparse::Plain,
-            // Only when nothing else is needed beside it: two-file formats,
-            // TXTH/TXTM and key files are fetched whole with their set.
-            Family::Vgmstream | Family::Other
-                if big && companions::rule_companions(remote, &listing).is_empty() =>
-            {
-                Sparse::Vgm
-            }
-            _ => Sparse::No,
-        };
-        jobs.push(ProbeJob { row: r.clone(), stamp, key, sparse });
-    }
-    // Formats that may hold subsongs have no stub: they go first.
-    jobs.sort_by_key(|j| {
-        let ext = ext_of(j.row.remote_path.as_deref().unwrap_or_default());
-        vgm_path::is_single_track_extension(&ext)
-    });
-    let total = jobs.len() as u32;
-    log::info!(
-        "net scan: {}: probe pass starts: {} to probe, {} already stamped, {} failed before (unchanged), {} in held folders",
-        src.name, total, n_stamped, n_failed_before, n_blocked
-    );
-    if total == 0 {
-        return;
-    }
-    let fetch_errors = std::sync::atomic::AtomicU32::new(0);
-    let offline_in_a_row = std::sync::atomic::AtomicU32::new(0);
-    cache.set_indexing(source_id, 0, total);
-    on_progress(0, total);
-
-    let queue = Mutex::new(jobs.into_iter().collect::<VecDeque<_>>());
-    let stop = AtomicBool::new(false);
-    let probe_root = cache.root().join(".probe");
-
-    std::thread::scope(|scope| {
-        let (tx, rx) = mpsc::channel::<(ProbeJob, Outcome)>();
-        for _ in 0..PROBE_WORKERS {
-            let tx = tx.clone();
-            let queue = &queue;
-            let stop = &stop;
-            let was_cached = &was_cached;
-            let probe_root = &probe_root;
-            scope.spawn(move || loop {
-                if stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                let Some(job) = queue.lock().ok().and_then(|mut q| q.pop_front()) else { return };
-                let outcome = match job.sparse {
-                    Sparse::No => full_probe(cache, &job.row, opts, cancel, was_cached),
-                    Sparse::Plain => sparse_probe(fs, &job.row, probe_root, opts, cancel, None),
-                    Sparse::Vgm => match sparse_probe(fs, &job.row, probe_root, opts, cancel, Some((VGM_HEAD, VGM_TAIL))) {
-                        Outcome::NeedsFull => full_probe(cache, &job.row, opts, cancel, was_cached),
-                        other => other,
-                    },
-                };
-                if tx.send((job, outcome)).is_err() {
-                    return;
-                }
-            });
-        }
-        drop(tx);
-
-        // Bounded transactions also while waiting: the workers' fetches write
-        // through the cache's own connection.
-        let mut batch = Batch::new(db);
-        let mut done = 0u32;
-        loop {
-            let (job, outcome) = match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(r) => r,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    batch.commit();
-                    continue;
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            };
-            done += 1;
-            match outcome {
-                Outcome::Probed(values) => {
-                    apply_probe(db, &mut batch, src, &job, values, summary);
-                }
-                Outcome::ProbeFailed(e) => {
-                    log::info!("net scan: probe {}: {e}", job.row.path);
-                    batch.write();
-                    let _ = db.set_net_file_probe(&job.row.path, false, Some(&job.key));
-                    summary.probe_failed += 1;
-                }
-                Outcome::NeedsFull => {
-                    batch.write();
-                    let _ = db.set_net_file_probe(&job.row.path, true, Some(&job.key));
-                }
-                Outcome::Fetch(NetError::Cancelled) => {}
-                Outcome::Fetch(e) => {
-                    // Skipped, not stamped: the next refresh tries it again.
-                    fetch_errors.fetch_add(1, Ordering::Relaxed);
-                    log::warn!("net scan: fetching {} failed, skipped: {e}", job.row.path);
-                    let needs_user = matches!(
-                        e,
-                        NetError::Auth | NetError::HostKeyMismatch { .. } | NetError::HostKeyUnknown { .. } | NetError::Tls { .. }
-                    );
-                    let offline = matches!(e, NetError::Offline(_));
-                    let run = if offline { offline_in_a_row.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
-                    if !offline {
-                        offline_in_a_row.store(0, Ordering::Relaxed);
-                    }
-                    if needs_user || run >= 10 {
-                        log::warn!("net scan: {}: probe pass stops: {e}", src.name);
-                        stop.store(true, Ordering::Relaxed);
+) -> bool {
+    let mut produced: HashSet<String> = HashSet::new();
+    let mut new_paths: Vec<String> = Vec::new();
+    let mut first_sub: Option<(usize, String)> = None;
+    let mut all_in = true;
+    for t in tracks {
+        let sub = vgm_path::parse_vgm_path(&t.path).1;
+        match db.insert_track(&t) {
+            Ok(id) => {
+                if let Some(n) = sub {
+                    if first_sub.as_ref().is_none_or(|(m, _)| n < *m) {
+                        first_sub = Some((n, id));
                     }
                 }
             }
-            batch.maybe_commit();
-            cache.set_indexing(source_id, done, total);
-            on_progress(done, total);
+            Err(_) => {
+                all_in = false;
+                continue;
+            }
         }
-        batch.commit();
-    });
-    if cancel.load(Ordering::Relaxed) {
-        summary.cancelled = true;
+        if !existing.contains(&t.path) {
+            new_paths.push(t.path.clone());
+        }
+        produced.insert(t.path);
     }
-    log::info!(
-        "net scan: {}: probe pass ends: {} probed, {} probe failures, {} fetch errors skipped{}{}",
-        src.name,
-        summary.probed,
-        summary.probe_failed,
-        fetch_errors.load(Ordering::Relaxed),
-        if stop.load(Ordering::Relaxed) { ", stopped early" } else { "" },
-        if summary.cancelled { ", cancelled" } else { "" },
-    );
+    apply_tombstones(db, source_id, row, &new_paths);
+    if !all_in {
+        return false;
+    }
+    // A names-only row replaced by subsongs keeps its playlist places.
+    if !produced.contains(&row.path) && existing.contains(&row.path) {
+        if let (Some((_, to)), Ok(Some(from))) = (&first_sub, db.track_id_by_path(&row.path)) {
+            let _ = db.move_playlist_rows(&from, to);
+        }
+    }
+    // Vanished rows go before the stamp: removing forgets the file's stamp.
+    let vanished: Vec<String> = existing.iter().filter(|p| !produced.contains(*p)).cloned().collect();
+    if !vanished.is_empty() {
+        let _ = db.remove_tracks_by_paths(&vanished);
+    }
+    let _ = db.set_scan_stamp(&row.path, stamp.0, stamp.1, stamp.2);
+    let _ = db.set_net_file_probe(&row.path, false, None);
+    true
 }
 
-fn apply_probe(
-    db: &Database,
-    batch: &mut Batch,
-    src: &tunante_core::db::net::NetSourceRow,
-    job: &ProbeJob,
-    values: Vec<serde_json::Value>,
-    summary: &mut ScanSummary,
-) {
-    let row = &job.row;
+/// Probe-on-play: `track_path`'s whole file set is in the mirror (it was
+/// played or pinned); read its tags and durations from the cached copy and
+/// make them the file's rows. Skipped when the file is already described at
+/// its listed size, or failed before at that size. Returns whether rows changed.
+pub fn probe_played(db: &Database, cache: &NetCache, track_path: &str, opts: &ProbeOpts) -> bool {
+    let base = vgm_path::parse_vgm_path(track_path).0.to_string();
+    let Ok(Some(row)) = db.net_file(&base) else { return false };
+    if row.role != "track" {
+        return false;
+    }
+    let Ok(Some(src)) = db.net_source(&row.source_id) else { return false };
+    if db.scan_stamp(&row.path).ok().flatten().is_some_and(|s| s.0 == row.size) {
+        return false;
+    }
+    let failed_key = row.size.to_string();
+    if row.probe_failed_stamp.as_deref() == Some(failed_key.as_str()) {
+        return false;
+    }
+    let Some(lease) = cache.lease_cached_set(&row.path) else { return false };
+    let result = crate::probe_with(Path::new(&row.path), PROBE_TIMEOUT, opts);
+    drop(lease);
+    let values = match result {
+        Ok(v) if !v.is_empty() => v,
+        Ok(_) | Err(_) => {
+            log::info!("net: probe of {} failed", row.path);
+            let _ = db.set_net_file_probe(&row.path, false, Some(&failed_key));
+            return false;
+        }
+    };
     let remote = row.remote_path.as_deref().unwrap_or_default();
     let mirror = Path::new(&row.path);
     let mirror_name = mirror.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -973,233 +762,36 @@ fn apply_probe(
     };
     let mut tracks: Vec<Track> = Vec::new();
     for v in values {
-        match serde_json::from_value::<Track>(v) {
-            Ok(t) => tracks.push(t),
-            Err(_) => {
-                summary.probe_failed += 1;
-                return;
-            }
-        }
-    }
-    if tracks.is_empty() {
-        batch.write();
-        let _ = db.set_net_file_probe(&row.path, false, Some(&job.key));
-        summary.probe_failed += 1;
-        return;
-    }
-    let existing: HashSet<String> = db.track_paths_for_file(&row.path).unwrap_or_default().into_iter().collect();
-    let mut produced: HashSet<String> = HashSet::new();
-    let mut new_paths: Vec<String> = Vec::new();
-    let mut all_in = true;
-    batch.write();
-    for mut t in tracks {
-        // Sparse copies were probed elsewhere; the mirror path is the key.
-        t.path = match vgm_path::parse_vgm_path(&t.path).1 {
-            Some(n) => vgm_path::build_vgm_path(&row.path, n),
-            None => row.path.clone(),
-        };
+        let Ok(mut t) = serde_json::from_value::<Track>(v) else { return false };
         names.fix(&mut t);
         t.file_size = row.size;
         if let Some(m) = row.mtime {
             t.modified_at = m;
         }
-        if db.insert_track(&t).is_err() {
-            all_in = false;
-            continue;
-        }
-        batch.rows += 1;
-        if !existing.contains(&t.path) {
-            new_paths.push(t.path.clone());
-        }
-        produced.insert(t.path);
+        tracks.push(t);
     }
-    apply_tombstones(db, &src.id, row, &new_paths);
-    if !all_in {
-        return;
+    let existing = db.track_paths_for_file(&row.path).unwrap_or_default();
+    let stamp = (row.size, row.mtime.unwrap_or(0), flavor_of(opts));
+    if db.begin().is_err() {
+        return false;
     }
-    // Vanished subsongs go before the stamp: removing forgets the file's stamp.
-    let vanished: Vec<String> = existing.into_iter().filter(|p| !produced.contains(p)).collect();
-    if !vanished.is_empty() {
-        summary.removed_tracks += db.remove_tracks_by_paths(&vanished).unwrap_or(0);
+    let ok = replace_file_rows(db, &src.id, &row, tracks, &existing, stamp);
+    let _ = db.commit();
+    if ok {
+        log::info!("net: probed {} after it was downloaded", row.path);
     }
-    summary.probed += 1;
-    let _ = db.set_scan_stamp(&row.path, job.stamp.0, job.stamp.1, job.stamp.2);
-    let _ = db.set_net_file_probe(&row.path, false, None);
+    ok
 }
 
-/// Fetch the file set into the mirror and probe it there.
-fn full_probe(
-    cache: &NetCache,
-    row: &NetFileRow,
-    opts: &ProbeOpts,
-    cancel: &AtomicBool,
-    was_cached: &HashMap<String, bool>,
-) -> Outcome {
-    let first = cache.lease(vec![row.path.clone()]);
-    let paths = match cache.fetch_set_blocking(&row.path, Priority::Index, cancel) {
-        Ok(p) => p,
-        Err(e) => return Outcome::Fetch(e),
-    };
-    let lease = cache.lease(paths.clone());
-    drop(first);
-    let result = crate::probe_with(Path::new(&row.path), PROBE_TIMEOUT, opts);
-    drop(lease);
-
-    // Indexing keeps what it downloaded only while the cache has room.
-    let cap = cache.cap_bytes();
-    if cap > 0 && (cache.usage().0 as f64) > cap as f64 * KEEP_BELOW {
-        for p in &paths {
-            if was_cached.get(p).copied().unwrap_or(false) {
-                continue;
-            }
-            let pinned = cache.db().net_file(p).ok().flatten().is_some_and(|f| f.pinned);
-            if !pinned {
-                cache.invalidate(p);
+/// Remove `dir` and its subfolders bottom-up, as far as they are empty.
+pub(crate) fn remove_empty_dirs(dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                remove_empty_dirs(&e.path());
             }
         }
     }
-    match result {
-        Ok(v) => Outcome::Probed(v),
-        Err(e) => Outcome::ProbeFailed(e),
-    }
+    let _ = std::fs::remove_dir(dir);
 }
 
-/// §3.2: a big plain file probed from a sparse copy holding its head and
-/// tail, at its real size, under its mirror name and parent folder name.
-/// `fixed`: (head, tail) to read as is; `None` sizes the head from the tag
-/// headers (plain files).
-fn sparse_probe(
-    fs: &dyn RemoteFs,
-    row: &NetFileRow,
-    probe_root: &Path,
-    opts: &ProbeOpts,
-    cancel: &AtomicBool,
-    fixed: Option<(u64, u64)>,
-) -> Outcome {
-    let remote = row.remote_path.as_deref().unwrap_or_default();
-    let mirror = Path::new(&row.path);
-    let (Some(name), Some(parent_name)) = (mirror.file_name(), mirror.parent().and_then(|p| p.file_name())) else {
-        return Outcome::NeedsFull;
-    };
-    let dir = probe_root.join(uuid::Uuid::new_v4().to_string());
-    let copy_dir = dir.join(parent_name);
-    let copy = copy_dir.join(name);
-    let outcome = (|| -> Outcome {
-        if std::fs::create_dir_all(&copy_dir).is_err() {
-            return Outcome::NeedsFull;
-        }
-        let size = row.size.max(0) as u64;
-        let expect = Validator { size, mtime: row.mtime, etag: row.etag.clone() };
-        let mut progress = |_: u64| {
-            if cancel.load(Ordering::Relaxed) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        };
-        let mut head: Vec<u8> = Vec::new();
-        let (head_len, tail_len) = fixed.unwrap_or((HEAD, TAIL));
-        let mut want = head_len.min(size);
-        while (head.len() as u64) < want {
-            let start = head.len() as u64;
-            if let Err(e) = fs.read(remote, Some(start..want), Some(&expect), &mut head, &mut progress) {
-                return Outcome::Fetch(e);
-            }
-            if head.len() as u64 == start {
-                break;
-            }
-            if fixed.is_none() {
-                want = want.max(head_needed(&head)).min(size).min(HEAD_MAX);
-            }
-        }
-        let Ok(mut file) = File::create(&copy) else { return Outcome::NeedsFull };
-        if !mark_sparse(&file) || file.set_len(size).is_err() || file.write_all(&head).is_err() {
-            return Outcome::NeedsFull;
-        }
-        let tail_start = size.saturating_sub(tail_len).max(head.len() as u64);
-        if tail_start < size {
-            if file.seek(SeekFrom::Start(tail_start)).is_err() {
-                return Outcome::NeedsFull;
-            }
-            if let Err(e) = fs.read(remote, Some(tail_start..size), Some(&expect), &mut file, &mut progress) {
-                return Outcome::Fetch(e);
-            }
-        }
-        if file.flush().is_err() {
-            return Outcome::NeedsFull;
-        }
-        drop(file);
-        match crate::probe_with(&copy, PROBE_TIMEOUT, opts) {
-            Ok(v) => {
-                let has_duration = v.iter().any(|t| t["duration_ms"].as_i64().unwrap_or(0) > 0);
-                if has_duration {
-                    Outcome::Probed(v)
-                } else {
-                    Outcome::NeedsFull
-                }
-            }
-            Err(_) => Outcome::NeedsFull,
-        }
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    outcome
-}
-
-/// How much of the head the tag readers need: a whole ID3v2 tag, then the
-/// FLAC metadata blocks. Asks for 4 bytes past what it can see when a block
-/// header is beyond the buffer.
-fn head_needed(buf: &[u8]) -> u64 {
-    let mut off = 0usize;
-    if buf.len() >= 10 && &buf[..3] == b"ID3" {
-        let s = &buf[6..10];
-        let size = ((s[0] as usize & 0x7f) << 21)
-            | ((s[1] as usize & 0x7f) << 14)
-            | ((s[2] as usize & 0x7f) << 7)
-            | (s[3] as usize & 0x7f);
-        off = 10 + size + if buf[5] & 0x10 != 0 { 10 } else { 0 };
-    }
-    if buf.len() < off + 4 {
-        return off as u64 + 4;
-    }
-    if &buf[off..off + 4] == b"fLaC" {
-        let mut pos = off + 4;
-        loop {
-            if pos + 4 > buf.len() {
-                return pos as u64 + 4;
-            }
-            let last = buf[pos] & 0x80 != 0;
-            let len = ((buf[pos + 1] as usize) << 16) | ((buf[pos + 2] as usize) << 8) | buf[pos + 3] as usize;
-            pos += 4 + len;
-            if last {
-                return pos as u64;
-            }
-        }
-    }
-    off as u64
-}
-
-#[cfg(windows)]
-fn mark_sparse(file: &File) -> bool {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
-    use windows_sys::Win32::System::IO::DeviceIoControl;
-    let mut returned = 0u32;
-    // SAFETY: a valid open handle, no buffers, synchronous call.
-    unsafe {
-        DeviceIoControl(
-            file.as_raw_handle() as _,
-            FSCTL_SET_SPARSE,
-            std::ptr::null(),
-            0,
-            std::ptr::null_mut(),
-            0,
-            &mut returned,
-            std::ptr::null_mut(),
-        ) != 0
-    }
-}
-
-#[cfg(not(windows))]
-fn mark_sparse(_file: &File) -> bool {
-    true
-}

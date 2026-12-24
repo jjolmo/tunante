@@ -65,6 +65,12 @@ pub trait RemoteFs: Send + Sync {
 
     /// Cheap reachability and auth check.
     fn ping(&self) -> Result<(), NetError>;
+
+    /// Run a shell command on the server over the same connection: the exit
+    /// status and the tail of its stdout and stderr. SFTP only.
+    fn exec(&self, _command: &str, _timeout: std::time::Duration) -> Result<(i32, String), NetError> {
+        Err(NetError::Io("this server cannot run commands".into()))
+    }
 }
 
 /// Join a relative directory and a name.

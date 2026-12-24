@@ -225,6 +225,12 @@ struct Inner {
     /// cached copy's (size, etag, mtime), or None once evicted. Updated in
     /// place, so a finished download never clones a whole source's index.
     overlay: Mutex<HashMap<String, Option<(i64, Option<String>, Option<i64>)>>>,
+    /// Track paths whose whole file set finished downloading (played or
+    /// pinned), for the probe-on-play pass. Drained by `take_materialized`.
+    materialized: Mutex<Vec<String>>,
+    /// Track files the server refused (gone, or not the size the listing
+    /// says): unavailable until the next refresh reloads the source.
+    missing: Mutex<HashSet<String>>,
 }
 
 /// Cheap to clone; every clone is the same cache.
@@ -269,6 +275,8 @@ impl NetCache {
             dirty: AtomicBool::new(true),
             art_dirty: AtomicBool::new(false),
             overlay: Mutex::new(HashMap::new()),
+            materialized: Mutex::new(Vec::new()),
+            missing: Mutex::new(HashSet::new()),
         });
         let cache = NetCache { inner };
         cache.reload_sources();
@@ -348,6 +356,7 @@ impl NetCache {
         }
         let root = self.inner.root.join(source_id).to_string_lossy().to_string();
         self.inner.overlay.lock().retain(|p, _| !p.starts_with(&root));
+        self.inner.missing.lock().retain(|p| !p.starts_with(&root));
         self.inner.sets.lock().clear();
         self.inner.dirty.store(true, Ordering::Relaxed);
     }
@@ -432,7 +441,8 @@ impl NetCache {
         self.inner.sources.lock().contains_key(&id).then_some(id)
     }
 
-    fn config_of(row: &NetSourceRow) -> SourceConfig {
+    /// How to reach a source, minus its secret.
+    pub fn config_of(row: &NetSourceRow) -> SourceConfig {
         SourceConfig {
             kind: Kind::parse(&row.kind).unwrap_or(Kind::Webdav),
             url: row.url.clone(),
@@ -583,7 +593,7 @@ impl NetCache {
         self.kick();
     }
 
-    /// Whether indexing may keep downloads and prefetch may run.
+    /// Whether downloads nobody waits on (prefetch, pins) may run.
     pub fn set_background_allowed(&self, allowed: bool) {
         self.inner.background.store(allowed, Ordering::Relaxed);
         self.kick();
@@ -635,6 +645,9 @@ impl NetCache {
         let Some(row) = row else {
             return FileStatus::Remote;
         };
+        if self.inner.missing.lock().contains(base) {
+            return FileStatus::Unavailable;
+        }
         if self.is_cached(&row) {
             return if row.pinned {
                 FileStatus::Pinned
@@ -783,6 +796,11 @@ impl NetCache {
             let _ = self.inner.db.lock().touch_net_files(&paths);
             return Prepared::Ready(self.lease(paths));
         }
+        if self.inner.missing.lock().contains(&base) {
+            return Prepared::Unavailable(tunante_core::i18n::tr(
+                "Ha cambiado o ya no está en el servidor; se arreglará en la próxima actualización",
+            ));
+        }
         let state = self.state(&src);
         if !state.is_usable() {
             let name = self
@@ -879,6 +897,29 @@ impl NetCache {
         let idx = self.index_of(&src).ok_or(NetError::NotFound)?;
         let remote = idx.by_path.get(&base).cloned().ok_or(NetError::NotFound)?;
         self.materialize(&src, &remote, prio, cancel)
+    }
+
+    /// Track files whose set finished downloading since the last call.
+    pub fn take_materialized(&self) -> Vec<String> {
+        std::mem::take(&mut *self.inner.materialized.lock())
+    }
+
+    /// A lease on a track's whole set if every file of it is in the mirror
+    /// already; `None` otherwise. Never downloads.
+    pub fn lease_cached_set(&self, track_path: &str) -> Option<Lease> {
+        let base = base_of(track_path).to_string();
+        let src = self.source_of(&base)?;
+        let idx = self.index_of(&src)?;
+        let remote = idx.by_path.get(&base).cloned()?;
+        let set = self
+            .inner
+            .sets
+            .lock()
+            .get(&base)
+            .cloned()
+            .unwrap_or_else(|| self.known_set(&idx, &remote));
+        let lease = self.lease(Self::set_paths(&idx, &set));
+        self.all_present(&idx, &set).then_some(lease)
     }
 
     /// Fetch one file alone, without its set (folder art).
@@ -1019,6 +1060,13 @@ impl NetCache {
                     }
                 }
                 Err(e) => {
+                    if matches!(e, NetError::NotFound | NetError::Changed) {
+                        // The listing (or the server's index) is stale for
+                        // this file: stop trying until the next refresh.
+                        if let Some(p) = self.index_of(&job.source).and_then(|i| Self::mirror_path(&i, &job.remote)) {
+                            self.inner.missing.lock().insert(p);
+                        }
+                    }
                     if let Some(t) = job.ticket {
                         let mut tickets = self.inner.tickets.lock();
                         if tickets.contains_key(&t) {
@@ -1097,7 +1145,13 @@ impl NetCache {
         let idx = self.index_of(src).ok_or(NetError::NotFound)?;
         let paths = Self::set_paths(&idx, &set);
         if let Some(track_path) = Self::mirror_path(&idx, remote) {
-            self.inner.sets.lock().insert(track_path, set);
+            self.inner.sets.lock().insert(track_path.clone(), set);
+            if idx.files.get(remote).is_some_and(|r| r.role == "track") {
+                let mut m = self.inner.materialized.lock();
+                if !m.contains(&track_path) {
+                    m.push(track_path);
+                }
+            }
         }
         drop(leases);
         Ok(paths)
@@ -1330,20 +1384,34 @@ impl NetCache {
         }
     }
 
-    /// Delete every cached file except pins (and what is in use).
-    pub fn clear(&self) {
+    /// Delete every cached file except pins and what is in use (leases, the
+    /// prefetch window), and empty `.staging`, `.probe` and `.orphans`.
+    /// Returns the bytes freed.
+    pub fn clear(&self) -> u64 {
         let protected = self.protected();
         let all = self.inner.db.lock().all_net_files().unwrap_or_default();
+        let mut freed = 0u64;
         for f in all {
             if f.cached && !f.pinned && f.role != "local_art" && !protected.contains(&f.path) {
+                freed += std::fs::metadata(&f.path).map(|m| m.len()).unwrap_or(0);
                 let _ = std::fs::remove_file(&f.path);
                 self.mark_uncached(&f.path);
             }
         }
+        // Staging holds downloads in flight: only folders nobody writes to.
+        let busy = !self.inner.running.lock().is_empty();
+        for dir in [".probe", ".orphans"].into_iter().chain((!busy).then_some(".staging")) {
+            let d = self.inner.root.join(dir);
+            freed += dir_size(&d);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+        self.inner.dirty.store(true, Ordering::Relaxed);
+        freed
     }
 
     /// Delete one source's cached files (pins included only if `pins`).
-    pub fn clear_source(&self, source_id: &str) {
+    /// Returns the bytes freed.
+    pub fn clear_source(&self, source_id: &str) -> u64 {
         let protected = self.protected();
         let all = self
             .inner
@@ -1351,12 +1419,15 @@ impl NetCache {
             .lock()
             .net_files(source_id)
             .unwrap_or_default();
+        let mut freed = 0u64;
         for f in all {
             if f.cached && !f.pinned && f.role != "local_art" && !protected.contains(&f.path) {
+                freed += std::fs::metadata(&f.path).map(|m| m.len()).unwrap_or(0);
                 let _ = std::fs::remove_file(&f.path);
                 self.mark_uncached(&f.path);
             }
         }
+        freed
     }
 
     /// A cached copy no longer matches the server: drop it (deferred while
@@ -1461,6 +1532,7 @@ impl NetCache {
     fn reconcile(&self) {
         let _ = std::fs::remove_dir_all(self.inner.root.join(".staging"));
         let _ = std::fs::remove_dir_all(self.inner.root.join(".probe"));
+        let _ = std::fs::remove_dir_all(self.inner.root.join(".index"));
         let all = self.inner.db.lock().all_net_files().unwrap_or_default();
         let mut known: HashSet<PathBuf> = HashSet::new();
         for f in &all {
@@ -1514,6 +1586,18 @@ impl NetCache {
     pub fn now() -> i64 {
         now_secs()
     }
+}
+
+/// Bytes under `dir`, recursively; 0 when it does not exist.
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 fn is_text_companion(remote: &str) -> bool {

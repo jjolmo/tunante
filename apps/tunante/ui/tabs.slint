@@ -385,11 +385,6 @@ export component SettingsTab inherits Rectangle {
             value: "＋";
             clicked => { root.add-folder(); }
         }
-        if Net.available: SettingRow {
-            label: @tr("Añadir una carpeta de red");
-            value: "＋";
-            clicked => { Net.open-add(); }
-        }
         // The library's roots, each removable and watchable — the row the
         // old desktop had and this app shipped without: a wrong folder was
         // forever.
@@ -517,7 +512,7 @@ export component SettingsTab inherits Rectangle {
 
         if Net.available: Rectangle { height: 1px; background: Theme.border; }
         if Net.available: Text {
-            text: @tr("Carpetas de red");
+            text: @tr("Biblioteca de red");
             color: Theme.text-secondary;
             font-size: Theme.font-small;
             x: Theme.gap;
@@ -592,7 +587,7 @@ export component SettingsTab inherits Rectangle {
             clicked => { Net.set-prefetch(Net.prefetch >= 10 ? "0" : (Net.prefetch + 1)); }
         }
         if Net.available: SettingRow {
-            label: @tr("Indexar en segundo plano");
+            label: @tr("Descargar en segundo plano");
             value: Net.background ? @tr("sí") : @tr("no");
             highlighted: Net.background;
             clicked => { Net.toggle-background(); }
@@ -606,7 +601,7 @@ export component SettingsTab inherits Rectangle {
             }
         }
         if Net.available: ArmedRow {
-            label: @tr("Vaciar caché (conserva lo guardado)");
+            label: Net.cache-cleared-text != "" ? Net.cache-cleared-text : @tr("Vaciar caché (conserva lo guardado)");
             armed-label: @tr("¿Vaciar la caché?");
             fired => { Net.clear-cache(); }
         }

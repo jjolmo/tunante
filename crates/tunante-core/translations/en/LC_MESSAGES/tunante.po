@@ -2027,3 +2027,48 @@ msgstr "You are about to add the whole server and everything on it. All of it wi
 
 msgid "Vas a añadir el servidor entero: {} carpetas y todo lo que contienen. Se indexará todo."
 msgstr "You are about to add the whole server: {} folders and everything in them. All of it will be indexed."
+
+msgid "Caché vaciada: {} liberados"
+msgstr "Cache emptied: {} freed"
+
+msgid "Creando el índice…"
+msgstr "Building the index…"
+
+msgid "Crear índice en el servidor"
+msgstr "Build index on the server"
+
+msgid "Descargar en segundo plano"
+msgstr "Download in the background"
+
+msgid "El servidor no tiene tunante instalado"
+msgstr "Tunante is not installed on the server"
+
+msgid "El índice no se pudo crear: {}"
+msgstr "The index could not be built: {}"
+
+msgid "Ha cambiado o ya no está en el servidor; se arreglará en la próxima actualización"
+msgstr "It changed or is no longer on the server; the next refresh will sort it out"
+
+msgid "No hay índice en el servidor: solo se ven los nombres hasta que suena cada pista. Para crearlo, ejecuta «tunante --index <carpeta>» en el equipo que tiene los ficheros; escribe <carpeta>/.tunante-index."
+msgstr "There is no index on the server: only names show until each track is played. To create one, run “tunante --index <folder>” on the machine that has the files; it writes <folder>/.tunante-index."
+
+msgid "No hay índice en el servidor: solo se ven los nombres hasta que suena cada pista. Pulsa «Crear índice en el servidor», o ejecuta allí «tunante --index <carpeta>»."
+msgstr "There is no index on the server: only names show until each track is played. Press “Build index on the server”, or run “tunante --index <folder>” there."
+
+msgid "Precargar las siguientes de la cola y bajar lo guardado sin conexión sin esperar a reproducir"
+msgstr "Preload the next tracks in the queue and fetch what is kept offline without waiting for playback"
+
+msgid "Solo un servidor SFTP puede crear su índice desde aquí"
+msgstr "Only an SFTP server can build its index from here"
+
+msgid "Vaciando…"
+msgstr "Emptying…"
+
+msgid "Índice creado en el servidor"
+msgstr "Index built on the server"
+
+msgid "Índice del servidor sin cambios"
+msgstr "Server index unchanged"
+
+msgid "Biblioteca de red"
+msgstr "Network library"

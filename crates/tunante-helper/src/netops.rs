@@ -60,6 +60,15 @@ pub struct SourceView {
     /// "N carpetas ya no están en el servidor" / "La carpeta está vacía…", or "".
     pub held_text: String,
     pub refreshing: bool,
+    /// The last refresh found no server index (`.tunante-index`): the
+    /// source only has names until files are played.
+    pub no_index: bool,
+    /// Spanish: what that means and how to create one, or "".
+    pub index_text: String,
+    /// The server can build its index on request (SFTP, no index).
+    pub can_build_index: bool,
+    /// "Crear índice en el servidor" is running.
+    pub building_index: bool,
 }
 
 /// A folder whose tracks are kept although the server no longer shows it.
@@ -116,8 +125,13 @@ pub enum OpsEvent {
     Removed { id: String, error: Option<String> },
     /// Held folders were removed: how many tracks went, or the error.
     HeldRemoved { id: String, result: Result<usize, String> },
-    /// A cache clear finished.
-    CacheCleared,
+    /// A cache clear finished, freeing this many bytes.
+    CacheCleared { freed: u64 },
+    /// Played or pinned files were probed: their rows changed. At most one
+    /// every few seconds.
+    LibraryChanged,
+    /// "Crear índice en el servidor" ended. `message` is Spanish.
+    IndexBuilt { id: String, ok: bool, message: String },
 }
 
 #[cfg(feature = "net")]
@@ -149,6 +163,10 @@ mod imp {
     const COUNT_EVERY: Duration = Duration::from_secs(10);
     /// How long a removal waits for the source's refresh to notice its cancel.
     const REMOVE_WAIT: Duration = Duration::from_secs(120);
+    /// Probe-on-play reports changed rows at most this often.
+    const LIBRARY_EVERY: Duration = Duration::from_secs(5);
+    /// How long the server may take to build its index.
+    const BUILD_TIMEOUT: Duration = Duration::from_secs(4 * 3600);
 
     trait LockExt<T> {
         fn lock_(&self) -> MutexGuard<'_, T>;
@@ -170,6 +188,14 @@ mod imp {
         removing: HashSet<String>,
         /// (track count, when counted) per source.
         counts: HashMap<String, (i64, Instant)>,
+        /// Track paths downloaded for playback or a pin, waiting for a probe.
+        probe_queue: Vec<String>,
+        probing: bool,
+        /// Rows changed by a probe since the last `LibraryChanged`.
+        probed_dirty: bool,
+        last_library_event: Option<Instant>,
+        /// Sources whose server is building its index.
+        building: HashSet<String>,
     }
 
     /// Cheap to clone; every clone is the same controller.
@@ -286,6 +312,10 @@ mod imp {
                 ..old.clone()
             };
             db.upsert_net_source(&row).map_err(|e| e.to_string())?;
+            // Another folder or server: whatever index was read no longer applies.
+            if row.url != old.url || row.server_url != old.server_url {
+                let _ = db.set_net_source_index_validator(id, None);
+            }
             if row.name != old.name {
                 // The classifier names a mirror root after its source.
                 let _ = db.invalidate_classifier_everywhere();
@@ -377,9 +407,15 @@ mod imp {
         /// the database.
         pub fn list_sources(&self, db: &Database) -> Vec<SourceView> {
             let rows = db.net_sources().unwrap_or_default();
-            let (removing, held, running, counts) = {
+            let (removing, held, running, counts, building) = {
                 let st = self.state.lock_();
-                (st.removing.clone(), st.held.clone(), st.running.keys().cloned().collect::<HashSet<_>>(), st.counts.clone())
+                (
+                    st.removing.clone(),
+                    st.held.clone(),
+                    st.running.keys().cloned().collect::<HashSet<_>>(),
+                    st.counts.clone(),
+                    st.building.clone(),
+                )
             };
             let now = Instant::now();
             let mut fresh = Vec::new();
@@ -398,9 +434,26 @@ mod imp {
                             n
                         }
                     };
+                    let no_index = db
+                        .net_source_index_validator(&r.id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|v| v == scan_remote::NO_INDEX);
+                    let can_build_index = no_index && r.kind == "sftp";
+                    let index_text = if !no_index {
+                        String::new()
+                    } else if can_build_index {
+                        tr("No hay índice en el servidor: solo se ven los nombres hasta que suena cada pista. Pulsa «Crear índice en el servidor», o ejecuta allí «tunante --index <carpeta>».")
+                    } else {
+                        tr("No hay índice en el servidor: solo se ven los nombres hasta que suena cada pista. Para crearlo, ejecuta «tunante --index <carpeta>» en el equipo que tiene los ficheros; escribe <carpeta>/.tunante-index.")
+                    };
                     SourceView {
                         held_text: held_words(&held),
                         held,
+                        no_index,
+                        index_text,
+                        can_build_index,
+                        building_index: building.contains(&r.id),
                         refreshing: running.contains(&r.id),
                         track_count,
                         id: r.id,
@@ -490,16 +543,18 @@ mod imp {
             let id = id.to_string();
             std::thread::spawn(move || {
                 let result = match Database::new(&ops.dbfile) {
-                    Ok(db) => {
-                        let opts = (ops.probe_opts)(&db);
-                        scan_remote::scan_remote(&db, &ops.cache, &id, &opts, &cancel, |_, _| {})
-                    }
+                    Ok(db) => scan_remote::scan_remote(&db, &ops.cache, &id, &cancel, |_, _| {}),
                     Err(e) => Err(e.to_string()),
                 };
                 match &result {
                     Ok(s) => log::info!(
-                        "net scan: refresh of {id} done: {} folders listed ({} failed), {} files, {} stubs, {} probed, {} probe failures{}",
-                        s.dirs_listed, s.failed_dirs.len(), s.files_listed, s.stubs_added, s.probed, s.probe_failed,
+                        "net scan: refresh of {id} done: {}, {} folders ({} failed), {} files, {} names-only rows, {} from the index{}",
+                        match (&s.index_at, s.index_unchanged) {
+                            (Some(_), true) => "index unchanged",
+                            (Some(_), false) => "index imported",
+                            (None, _) => "no index, listed",
+                        },
+                        s.dirs_listed, s.failed_dirs.len(), s.files_listed, s.stubs_added, s.index_matched,
                         if s.cancelled { ", cancelled" } else { "" }
                     ),
                     Err(e) => log::warn!("net scan: refresh of {id} failed: {e}"),
@@ -570,10 +625,110 @@ mod imp {
             self.refresh(id);
         }
 
-        /// The periodic part: reconnect backoff, and a refresh per source at
-        /// startup and then every `interval` (`None`: only at startup).
+        /// Probe-on-play: take the track files whose set finished
+        /// downloading and probe them from the cached copy, on a worker with
+        /// its own connection. Rows that changed are reported as
+        /// [`OpsEvent::LibraryChanged`], at most every [`LIBRARY_EVERY`].
+        /// [`NetOps::tick`] calls it; an app that skips `tick` calls it alone.
+        pub fn probe_played(&self) {
+            let fresh = self.cache.take_materialized();
+            let start = {
+                let mut st = self.state.lock_();
+                for p in fresh {
+                    if !st.probe_queue.contains(&p) {
+                        st.probe_queue.push(p);
+                    }
+                }
+                let due = st.probed_dirty
+                    && st.last_library_event.is_none_or(|t| t.elapsed() >= LIBRARY_EVERY);
+                if due {
+                    st.probed_dirty = false;
+                    st.last_library_event = Some(Instant::now());
+                    let _ = self.tx.send(OpsEvent::LibraryChanged);
+                }
+                let start = !st.probing && !st.probe_queue.is_empty();
+                if start {
+                    st.probing = true;
+                }
+                start
+            };
+            if !start {
+                return;
+            }
+            let ops = self.clone();
+            std::thread::spawn(move || {
+                let db = Database::new(&ops.dbfile).ok();
+                loop {
+                    let next = {
+                        let mut st = ops.state.lock_();
+                        if st.probe_queue.is_empty() || db.is_none() {
+                            st.probe_queue.clear();
+                            st.probing = false;
+                            return;
+                        }
+                        st.probe_queue.remove(0)
+                    };
+                    let Some(db) = db.as_ref() else { continue };
+                    let opts = (ops.probe_opts)(db);
+                    if scan_remote::probe_played(db, &ops.cache, &next, &opts) {
+                        ops.state.lock_().probed_dirty = true;
+                    }
+                }
+            });
+        }
+
+        /// "Crear índice en el servidor": run `tunante --index` on an SFTP
+        /// server over the source's own connection, on a worker, then
+        /// refresh. [`OpsEvent::IndexBuilt`] reports. Only on the user's press.
+        pub fn build_server_index(&self, db: &Database, id: &str) -> Result<(), String> {
+            let row = db
+                .net_source(id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| tr("Esa carpeta de red ya no existe"))?;
+            if row.kind != "sftp" {
+                return Err(tr("Solo un servidor SFTP puede crear su índice desde aquí"));
+            }
+            let folder = parse_sftp_url(&row.url).map(|u| u.path).unwrap_or_else(|| "/".into());
+            if !self.state.lock_().building.insert(id.to_string()) {
+                return Ok(());
+            }
+            let ops = self.clone();
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                let result = ops.cache.fs(&id).map_err(|e| error_words(&e)).and_then(|fs| {
+                    let cmd = index_command(&folder);
+                    log::info!("net: building the server index of {id}: {cmd}");
+                    fs.exec(&cmd, BUILD_TIMEOUT).map_err(|e| error_words(&e))
+                });
+                let (ok, message) = match result {
+                    Ok((0, _)) => (true, tr("Índice creado en el servidor")),
+                    Ok((_, out)) if out.contains(NOT_FOUND_MARK) => (false, tr("El servidor no tiene tunante instalado")),
+                    Ok((code, out)) => {
+                        let last = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+                        log::warn!("net: server index of {id} failed ({code}): {out}");
+                        (false, tr("El índice no se pudo crear: {}").replace("{}", &last))
+                    }
+                    Err(e) => (false, e),
+                };
+                ops.state.lock_().building.remove(&id);
+                if ok {
+                    ops.refresh(&id);
+                }
+                let _ = ops.tx.send(OpsEvent::IndexBuilt { id, ok, message });
+            });
+            Ok(())
+        }
+
+        pub fn is_building_index(&self, id: &str) -> bool {
+            self.state.lock_().building.contains(id)
+        }
+
+        /// The periodic part: reconnect backoff, probe-on-play, and a
+        /// refresh per source at startup and then every `interval` (`None`:
+        /// only at startup).
         pub fn tick(&self, interval: Option<Duration>) {
             self.cache.tick();
+            self.probe_played();
             let now = Instant::now();
             let ids = self.cache.source_ids();
             let states: HashMap<String, ConnState> =
@@ -686,12 +841,14 @@ mod imp {
             }
         }
 
-        /// On a worker; [`OpsEvent::CacheCleared`] reports the end.
+        /// Everything but pinned files and files in use, on a worker;
+        /// [`OpsEvent::CacheCleared`] reports the bytes freed.
         pub fn clear_cache(&self) {
             let ops = self.clone();
             std::thread::spawn(move || {
-                ops.cache.clear();
-                let _ = ops.tx.send(OpsEvent::CacheCleared);
+                let freed = ops.cache.clear();
+                log::info!("net: cache cleared, {freed} bytes freed");
+                let _ = ops.tx.send(OpsEvent::CacheCleared { freed });
             });
         }
 
@@ -700,8 +857,8 @@ mod imp {
             let ops = self.clone();
             let id = id.to_string();
             std::thread::spawn(move || {
-                ops.cache.clear_source(&id);
-                let _ = ops.tx.send(OpsEvent::CacheCleared);
+                let freed = ops.cache.clear_source(&id);
+                let _ = ops.tx.send(OpsEvent::CacheCleared { freed });
             });
         }
 
@@ -731,6 +888,26 @@ mod imp {
                 .remote_dir;
             Some((src, "dir", remote))
         }
+    }
+
+    /// Printed by [`index_command`] when no `tunante` is found on the server.
+    const NOT_FOUND_MARK: &str = "TUNANTE_NOT_INSTALLED";
+
+    /// The shell command that builds the index of `folder` (an SFTP URL's
+    /// decoded path; `/~/x` is below the login folder): `tunante` on the
+    /// PATH, then `~/.local/bin/tunante`, then `/usr/bin/tunante`.
+    fn index_command(folder: &str) -> String {
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        let target = match folder.strip_prefix("/~") {
+            Some("") | Some("/") => "\"$HOME\"".to_string(),
+            Some(rest) if rest.starts_with('/') => format!("\"$HOME\"/{}", quote(rest.trim_start_matches('/'))),
+            _ => quote(folder),
+        };
+        format!(
+            "for t in tunante \"$HOME/.local/bin/tunante\" /usr/bin/tunante; do \
+             if command -v \"$t\" >/dev/null 2>&1; then exec \"$t\" --index {target}; fi; done; \
+             echo {NOT_FOUND_MARK}; exit 127"
+        )
     }
 
     /// Connect, ping and list the root. Blocking.
@@ -1088,6 +1265,9 @@ mod imp {
     fn summary_words(s: &scan_remote::ScanSummary) -> String {
         if s.cancelled {
             return tr("Actualización cancelada");
+        }
+        if s.index_unchanged {
+            return tr("Índice del servidor sin cambios");
         }
         let mut msg = tr("{} carpetas y {} ficheros")
             .replacen("{}", &s.dirs_listed.to_string(), 1)

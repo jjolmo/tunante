@@ -257,6 +257,12 @@ public final class NativeBridge {
     /** Re-index a source now, retrying it if it was offline. */
     public static native void nativeNetRefresh(String id);
 
+    /**
+     * SFTP: run "tunante --index" on the server for this source. {ok} or
+     * {ok:false, error}; the end arrives as an "indexBuilt" tick event.
+     */
+    public static native String nativeNetBuildIndex(String id);
+
     /** Hand a Keystore secret to Rust for this process. Before nativeRestoreSession. */
     public static native void nativeNetSetSecret(String id, String secret);
 

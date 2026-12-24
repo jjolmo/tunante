@@ -2027,3 +2027,48 @@ msgstr "Você vai adicionar o servidor inteiro e tudo o que ele contém. Tudo se
 
 msgid "Vas a añadir el servidor entero: {} carpetas y todo lo que contienen. Se indexará todo."
 msgstr "Você vai adicionar o servidor inteiro: {} pastas e tudo o que elas contêm. Tudo será indexado."
+
+msgid "Caché vaciada: {} liberados"
+msgstr "Cache esvaziada: {} libertados"
+
+msgid "Creando el índice…"
+msgstr "A criar o índice…"
+
+msgid "Crear índice en el servidor"
+msgstr "Criar índice no servidor"
+
+msgid "Descargar en segundo plano"
+msgstr "Transferir em segundo plano"
+
+msgid "El servidor no tiene tunante instalado"
+msgstr "O Tunante não está instalado no servidor"
+
+msgid "El índice no se pudo crear: {}"
+msgstr "Não foi possível criar o índice: {}"
+
+msgid "Ha cambiado o ya no está en el servidor; se arreglará en la próxima actualización"
+msgstr "O ficheiro mudou ou já não está no servidor; a próxima atualização resolve isto"
+
+msgid "No hay índice en el servidor: solo se ven los nombres hasta que suena cada pista. Para crearlo, ejecuta «tunante --index <carpeta>» en el equipo que tiene los ficheros; escribe <carpeta>/.tunante-index."
+msgstr "Não há índice no servidor: só se veem os nomes até cada faixa tocar. Para o criar, executa «tunante --index <pasta>» no computador que tem os ficheiros; escreve <pasta>/.tunante-index."
+
+msgid "No hay índice en el servidor: solo se ven los nombres hasta que suena cada pista. Pulsa «Crear índice en el servidor», o ejecuta allí «tunante --index <carpeta>»."
+msgstr "Não há índice no servidor: só se veem os nomes até cada faixa tocar. Carrega em «Criar índice no servidor», ou executa lá «tunante --index <pasta>»."
+
+msgid "Precargar las siguientes de la cola y bajar lo guardado sin conexión sin esperar a reproducir"
+msgstr "Pré-carregar as faixas seguintes da fila e transferir o que está guardado offline sem esperar pela reprodução"
+
+msgid "Solo un servidor SFTP puede crear su índice desde aquí"
+msgstr "Só um servidor SFTP pode criar o seu índice a partir daqui"
+
+msgid "Vaciando…"
+msgstr "A esvaziar…"
+
+msgid "Índice creado en el servidor"
+msgstr "Índice criado no servidor"
+
+msgid "Índice del servidor sin cambios"
+msgstr "Índice do servidor sem alterações"
+
+msgid "Biblioteca de red"
+msgstr "Biblioteca de rede"

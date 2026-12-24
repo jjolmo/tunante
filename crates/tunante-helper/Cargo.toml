@@ -24,13 +24,9 @@ tunante-net = { path = "../tunante-net", optional = true }
 tunante-art = { path = "../tunante-art", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 
-[target.'cfg(windows)'.dependencies]
-# FSCTL_SET_SPARSE for the remote indexer's probe copies.
-windows-sys = { version = "0.60", optional = true, features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
-
 [features]
 default = []
-net = ["dep:tunante-net", "dep:tunante-art", "dep:uuid", "dep:windows-sys"]
+net = ["dep:tunante-net", "dep:tunante-art", "dep:uuid"]
 
 [dev-dependencies]
 # The scan tests open a real database and touch real files: what

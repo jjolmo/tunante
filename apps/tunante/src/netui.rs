@@ -32,6 +32,10 @@ pub struct NetTick {
     pub removed: Vec<(String, Option<String>)>,
     /// Held folders removed: (source id, tracks removed or the error).
     pub held_removed: Vec<(String, Result<usize, String>)>,
+    /// A cache clear finished: the bytes it freed.
+    pub cache_cleared: Option<u64>,
+    /// "Crear índice en el servidor" ended: (source id, ok, Spanish message).
+    pub index_built: Vec<(String, bool, String)>,
 }
 
 /// Whether a library path is a network track or folder (no file manager, no
@@ -261,6 +265,12 @@ mod real {
             }
         }
 
+        /// SFTP: build the server's index there; the answer arrives in
+        /// [`NetTick::index_built`].
+        pub fn build_server_index(&self, db: &Database, id: &str) -> Result<(), String> {
+            self.ops()?.build_server_index(db, id)
+        }
+
         /// (cached bytes, of which pinned, cap bytes; 0 = no cap).
         pub fn usage(&self) -> (u64, u64, u64) {
             self.ops.as_ref().map(|o| o.usage()).unwrap_or((0, 0, 0))
@@ -322,7 +332,15 @@ mod real {
                         out.sources_changed = true;
                         out.held_removed.push((id, result));
                     }
-                    OpsEvent::CacheCleared => out.sources_changed = true,
+                    OpsEvent::CacheCleared { freed } => {
+                        out.sources_changed = true;
+                        out.cache_cleared = Some(freed);
+                    }
+                    OpsEvent::LibraryChanged => out.library_changed = true,
+                    OpsEvent::IndexBuilt { id, ok, message } => {
+                        out.sources_changed = true;
+                        out.index_built.push((id, ok, message));
+                    }
                 }
             }
             // The rebuild runs on this thread, so one never overlaps the next.
@@ -413,6 +431,9 @@ mod stub {
         pub fn fetch_folder(&self, _: &str) {}
         pub fn clear_cache(&self) {}
         pub fn clear_source_cache(&self, _: &str) {}
+        pub fn build_server_index(&self, _: &Database, _: &str) -> Result<(), String> {
+            Err(unavailable())
+        }
         pub fn usage(&self) -> (u64, u64, u64) {
             (0, 0, 0)
         }

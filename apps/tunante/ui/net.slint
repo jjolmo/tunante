@@ -127,6 +127,8 @@ export global Net {
     callback toggle-background();
     callback set-refresh(string);
     callback clear-cache();
+    /// "Caché vaciada: 1,2 GB liberados" after "Vaciar caché", or "".
+    in property <string> cache-cleared-text;
     callback open-cache-dir();
 
     // --- The table's scope, when it is (inside) a source ----------------
@@ -141,6 +143,13 @@ export global Net {
     in property <string> scope-offline-text;
     /// Held folders: "La carpeta está vacía en el servidor. ¿Quitar…?", or "".
     in property <string> scope-held;
+    /// "No hay índice en el servidor…" with how to make one, or "".
+    in property <string> scope-index;
+    /// The server can build its index on request (SFTP).
+    in property <bool> scope-can-build-index;
+    in property <bool> scope-building-index;
+    /// "Crear índice en el servidor": runs `tunante --index` over SSH.
+    callback build-index(string);
 
     /// Phone tree: the first offline source among the roots, for its banner.
     in property <string> tree-offline-id;

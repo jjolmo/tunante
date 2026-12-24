@@ -102,14 +102,35 @@ pub fn scan_folder_cancellable(
     root: &Path,
     opts: &crate::ProbeOpts,
     cancel: &AtomicBool,
-    mut on_progress: impl FnMut(&ScanProgress),
+    on_progress: impl FnMut(&ScanProgress),
 ) -> Result<usize, String> {
     // A mirror root is indexed by `scan_remote`; probing cached copies here
     // would stamp them with download mtimes and loop reprobes.
     if netroot::is_in_mirror(root) {
         return Ok(0);
     }
-    let all = audio_files_under(root);
+    scan_files(db, audio_files_under(root, false), opts, cancel, on_progress)
+}
+
+/// [`scan_folder_cancellable`] for the server index: dot-files and
+/// dot-folders (the index itself, sync clients' state) are left out.
+pub fn scan_folder_for_index(
+    db: &Database,
+    root: &Path,
+    opts: &crate::ProbeOpts,
+    cancel: &AtomicBool,
+    on_progress: impl FnMut(&ScanProgress),
+) -> Result<usize, String> {
+    scan_files(db, audio_files_under(root, true), opts, cancel, on_progress)
+}
+
+fn scan_files(
+    db: &Database,
+    all: Vec<PathBuf>,
+    opts: &crate::ProbeOpts,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(&ScanProgress),
+) -> Result<usize, String> {
 
     // Incremental: a file whose size, mtime and probe options match what the
     // last scan stamped is not probed again. New and changed files are; so is
@@ -174,7 +195,7 @@ pub fn add_files(
     let mut files: Vec<PathBuf> = Vec::new();
     for p in paths {
         if p.is_dir() {
-            files.extend(audio_files_under(p));
+            files.extend(audio_files_under(p, false));
         } else if vgm_path::is_audio_file(p) && !netroot::is_in_mirror(p) {
             files.push(p.clone());
         }
@@ -197,13 +218,16 @@ pub fn add_files(
 /// A directory the walk cannot read is logged, not skipped in silence: on
 /// macOS a folder the app has no privacy permission for fails exactly here,
 /// and the only symptom used to be a library that never saw its new files.
-fn audio_files_under(root: &Path) -> Vec<PathBuf> {
+fn audio_files_under(root: &Path, skip_hidden: bool) -> Vec<PathBuf> {
     let mut files = Vec::new();
     // By prefix, not root equality: a root like `~` may contain the mirror.
     let walk = WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| !netroot::is_in_mirror(e.path()));
+        .filter_entry(|e| {
+            !netroot::is_in_mirror(e.path())
+                && !(skip_hidden && e.depth() > 0 && e.file_name().to_string_lossy().starts_with('.'))
+        });
     for entry in walk {
         match entry {
             Ok(e) if e.file_type().is_file() && vgm_path::is_audio_file(e.path()) => {

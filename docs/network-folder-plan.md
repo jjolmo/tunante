@@ -167,7 +167,7 @@ path:
 | "Editar metadatos…"; the GME names editor (`main.rs:8338`), whose menu entry is commented out today (`table.slint:704-711`) | rewrite the file | disabled for remote tracks in v1 (and the names editor too, if its entry comes back) |
 | `integrate::reveal` (`integrate.rs:13`) | opens the file manager | hidden for remote tracks |
 | embedded art (`load_artwork`, `main.rs:7143`) | `decoder art <path>` | only when the file is cached, otherwise folder art or the placeholder |
-| folder art (`tunante-art/src/folder.rs:18`), grid art thread (`main.rs:535-575`, remembers misses in `art_seen`) | `read_dir` of the folder | works once the indexer has fetched the cover (3.3). The indexer sets `art_dirty` when a cover arrives |
+| folder art (`tunante-art/src/folder.rs:18`), grid art thread (`main.rs:535-575`, remembers misses in `art_seen`) | `read_dir` of the folder | works once the cover is cached (3.4); `art_dirty` is set when a cover arrives |
 | `store_cover` (`folder.rs:87`, its `Never` mode checks the disk at `:93`), `supersede` (`folder.rs:125`) | write or replace a cover in the folder | in a mirror folder, check against the **listing**, not the disk: if the server has a cover, never write one, and never write to a path the listing contains. A cover Tunante writes is registered as `role = 'local_art'` (2.6). `supersede` only ever removes `local_art` files, never a listed one (which would download again on the next refresh, in a loop) |
 | "Convertir a MP3…" (`helper/export.rs:48`) | `decoder export <path>` | materialise first, then the same call |
 | names shown for roots: `refresh_pinned` (`main.rs:8921`), `scope_label`, `library.rs` `push_folder` | `file_name()` of the path | use `net_sources.name`. The path would show a UUID |
@@ -490,7 +490,7 @@ CREATE TABLE net_sources (
   host_key TEXT,                  -- SFTP: accepted 'ssh-ed25519 SHA256:…'
   tls_pin TEXT,                   -- WebDAV: accepted leaf cert sha256, or NULL
   allow_plain_http INTEGER NOT NULL DEFAULT 0,
-  dir_etags_propagate INTEGER NOT NULL DEFAULT 0,  -- see 3.1
+  dir_etags_propagate INTEGER NOT NULL DEFAULT 0,  -- see 3.2
   mirror_root TEXT NOT NULL UNIQUE,  -- equals a monitored_folders.path
   last_ok_at INTEGER, last_error TEXT
 );
@@ -529,7 +529,7 @@ CREATE TABLE net_pins (
   PRIMARY KEY (source_id, kind, target)
 );
 
-CREATE TABLE net_deps (                -- libs a PSF file names (3.2, 4.2)
+CREATE TABLE net_deps (                -- libs a PSF file names (3.3, 4.2)
   path TEXT NOT NULL REFERENCES net_files(path) ON DELETE CASCADE,
   dep_path TEXT NOT NULL,
   PRIMARY KEY (path, dep_path)
@@ -884,7 +884,136 @@ local one. If gapless is ever added, this window is what it needs.
 
 ## 3. Indexing remote folders
 
-### 3.1 Listing
+**Indexing a network folder never downloads a music file.** Tags and
+durations come from one of two places: an index the server's own machine
+built from the files on its disk (3.1), or the cached copy of a file once it
+was played or pinned (3.3). A source without an index shows names only until
+then (3.2). This replaced the first design, a deep probe at `Index` priority
+that downloaded every file set (or a sparse head-and-tail copy of big plain
+files) to read its tags; see the note in section 10.
+
+### 3.1 The server index
+
+**What it is.** `<folder>/.tunante-index`, a SQLite file written by
+`tunante --index <folder>` on the machine that has the music on disk. It is
+an ordinary Tunante library database (the `tunante_core` schema: `tracks`,
+`scan_stamps`, `settings`, the classification tables) plus one table of its
+own:
+
+```sql
+CREATE TABLE index_files (
+  path  TEXT PRIMARY KEY,  -- '/'-separated, relative to index.root
+  size  INTEGER NOT NULL,
+  mtime INTEGER NOT NULL
+);
+```
+
+`index_files` is the folder's whole listing (every file but dot-files and
+dot-folders: covers, `.m3u` sidecars, psflibs, `.txth`, `.awb`… which the
+companion rules of 2.9 need). Its settings say what it is:
+
+| key | value |
+|---|---|
+| `index.version` | `1`; a reader refuses any other |
+| `index.root` | the absolute, canonical folder the track paths start with (`/srv/music`) |
+| `index.created_at` | Unix seconds |
+
+Track paths are absolute (`/srv/music/snes/ff6/01 Opening.spc`, subsongs as
+`file#n`), and every probed file has its scan stamp
+`(file_size, modified_at, flavor)`.
+
+**The command.** `tunante --index <folder>` runs before anything else in
+`main()`: no window, tray, D-Bus, single-instance claim or network cache. It
+needs `tunante-decoder` next to the binary (or `TUNANTE_DECODER`), like
+`--scan`, prints progress to stderr and exits 0 on success, 1 on failure, 2
+without a folder and 3 without the decoder. `tunante --help` lists it. It:
+
+1. copies an existing `.tunante-index` to a working file outside the folder
+   (`$XDG_CACHE_HOME/tunante/index-<pid>.db`, else `~/.cache/tunante/`, else
+   the temp dir), opened with `Database::new`; an index whose `index.root` is
+   another path (the folder moved) is started over;
+2. registers the folder as the one monitored root, so classification works;
+3. runs the normal fast scan (`scan_folder_for_index`: `probe_into` with
+   `ProbeOpts { fast: true }`, incremental through the scan stamps, dot-files
+   and dot-folders skipped, so the index never indexes itself);
+4. `prune_missing` for the root, then rewrites `index_files` and the settings;
+5. `VACUUM INTO '<folder>/.tunante-index.tmp'` and a rename over
+   `.tunante-index`. Only the finished file ever appears in the folder: no
+   `-wal`, `-shm` or partial file for a sync client (Seafile, Syncthing) to
+   pick up. The working file is deleted.
+
+Run it again after the collection changes (by hand, from cron, or from a
+systemd timer). An unchanged folder costs a walk and the stamp checks.
+
+**Finding it.** A refresh (on add, at startup, on "Actualizar", every
+interval) first does a stat (WebDAV `PROPFIND` Depth 0, SFTP `stat`) of
+`.tunante-index` in the source's folder. If it is not there, it connects to
+the server's root with the source's credentials (WebDAV: `server_url`; SFTP:
+`sftp://user@host:port/`, or the login folder for a `/~/…` source) and stats
+`.tunante-index` in each parent of the source's folder, up to that root. The
+first one found wins; the source's folder relative to the index's folder
+(`sub`) re-bases the paths: an index path maps to a source path as
+`index.root + "/" + sub + "/" + rel`. A refusal (403) counts as no index;
+losing the server fails the refresh as any listing would.
+
+**Unchanged index.** The found file's location, size, mtime and etag are
+stored on the source (`net_sources.index_validator`, added by a guarded
+`ALTER TABLE`). When they match the last import, the refresh ends there:
+seconds, and only the stat requests. A source whose folder or server is
+edited forgets the validator. A refresh that finds no index stores `none`,
+which the UI shows (6).
+
+**Import.** Otherwise the index alone is downloaded (it is metadata, not
+music) into `<mirror>/.index/<uuid>.db`, opened with `Database::new`, checked
+(`index.version`, `index_files`) and imported on the refresh worker's own
+connection, in a few large transactions (2 000 rows or 500 ms each):
+
+- `net_dirs` and `net_files` from `index_files` under `sub`, with the remote
+  paths relative to the source, sizes from the index, `mtime` and `etag`
+  `NULL` (mtimes are not comparable across Seafile, WebDAV and the disk:
+  downloads validate by size, 4.3), roles as in a listing (2.6), mirror
+  names assigned per folder exactly as the listing does, and the mirror's
+  folder skeleton created. No folder is listed on the server.
+- For each track file, the index's rows for that path (`path` equal, or
+  `LIKE path || '#%'`) are used when the index's scan stamp for the file has
+  the size the index lists. They go in through `insert_track` with the path
+  rewritten to the mirror path (`#n` kept) and a fresh id, which
+  `insert_track` replaces with the existing one for a known path; a
+  names-only row at the base path that the index turns into subsongs hands
+  its playlist entries to `#1` (`move_playlist_rows`) and is removed, with
+  any `#k` the file no longer has; the mirror path is stamped
+  `(size, index mtime, index flavor)`, so the next import skips it, and
+  rating tombstones are applied as for a listing (4.3).
+- A track file the index lists without usable rows (the server could not
+  probe it, or probed it at another size) gets a names-only row (3.2).
+- Files gone from the index are removed with their tracks (tombstones first),
+  except under a folder that vanished whole while it had tracks: that folder
+  is held for confirmation exactly as in 3.2, and an index with no files at
+  all under the source keeps everything and reports "La carpeta está vacía
+  en el servidor".
+
+The log says where the index was found and how many track files matched,
+were stale or were not probed on the server. A 30 000-file source imports in
+about a minute; an unchanged one in seconds.
+
+**Building it from the client (SFTP only).** A source over SFTP with no
+index shows "Crear índice en el servidor" (the table's status strip, the
+phone strip, Android's source list). Only on that press, `NetOps` runs over
+the source's own SSH connection (`RemoteFs::exec`, a session channel `exec`):
+
+```sh
+for t in tunante "$HOME/.local/bin/tunante" /usr/bin/tunante; do
+  if command -v "$t" >/dev/null 2>&1; then exec "$t" --index '<folder>'; fi
+done; echo TUNANTE_NOT_INSTALLED; exit 127
+```
+
+with the folder shell-quoted (`"$HOME"/'…'` for a `/~/…` source), and
+refreshes the source when it succeeds. "El servidor no tiene tunante
+instalado" when none is found. WebDAV cannot run anything: its sources show
+"No hay índice en el servidor" with the command to run on the machine that
+has the files.
+
+### 3.2 Without an index: listing and names-only rows
 
 `scan_remote(source)` walks the remote tree breadth-first with `list(dir)` at
 depth 1 and keeps `(remote_path, size, mtime, etag)` for every entry. As it
@@ -896,7 +1025,18 @@ goes, it:
   (`vgm_path::is_audio_file`, the filter `audio_files_under` uses) as
   `track`, the companions in 2.9, the one image per folder that
   `folder_image` would pick as `art`, and the rest as `other`;
-- applies the local-collision escaping of 2.6.
+- applies the local-collision escaping of 2.6;
+- gives **every** track file that has no row yet a **names-only row**, the
+  formats that hold subsongs included: one row at the base path until the
+  file is played (3.3). Title from the file name exactly as each reader would
+  (the raw stem for standard formats, `title_and_track_from_stem` for the PSF
+  family), album from the remote folder name (the source's name at its
+  root), codec from the extension, console through the classifier,
+  `duration_ms = 0`, which the library keeps and the queue treats as unknown
+  (1.5). No stamp.
+
+Nothing is downloaded and nothing is probed. The folder can be browsed and
+played as soon as it is listed.
 
 A directory whose listing **failed** (a 403, a 500, a timeout that is not a
 whole-source `Offline`) keeps its previous rows untouched. The refresh
@@ -909,20 +1049,18 @@ rather than come back empty. If it had tracks, they are shown as unavailable
 and the source shows "N carpetas ya no están en el servidor", with a button
 that removes them after confirmation; a vanished folder with no tracks is
 forgotten at once. Single files that vanish are still removed on their own
-(3.4).
+(3.5).
 
 That safeguard applies to **every directory**, not only the root: a folder
 that had entries and now lists zero (an unmounted mount point behind SFTP on
-a NAS is the usual cause; it is the danger `scan.rs:420-427` warns about for
-`prune_missing`, which has no safeguard of its own and which Android runs
-for every root, `lib.rs:257`) is treated as a failed listing and keeps its rows. A
+a NAS is the usual cause; it is the danger `scan.rs` warns about for
+`prune_missing`) is treated as a failed listing and keeps its rows. A
 **subfolder** that keeps listing zero is not emptied automatically either:
 emptying it would remove its tracks and, through `remove_tracks_by_paths`
-and the cascade (`db/mod.rs:1257-1287`, `schema.rs:54`), their playlist
-entries, which come back with new ids if the disk is remounted. Its tracks
-are shown as unavailable and the source shows a notice ("N carpetas vacías en
-el servidor"), with a button that removes them after confirmation. The
-**source root** works the same way (3.4).
+and the cascade, their playlist entries, which come back with new ids if the
+disk is remounted. Its tracks are shown as unavailable and the source shows
+a notice ("N carpetas vacías en el servidor"), with a button that removes
+them after confirmation. The **source root** works the same way (3.5).
 
 **Skipping unchanged directories** works only where a collection's etag
 changes when something deep inside it changes. Nextcloud and ownCloud do that.
@@ -931,151 +1069,61 @@ identifies as Nextcloud or ownCloud (the `oc:` namespace in the `PROPFIND`
 answer). Otherwise, and always for SFTP, a refresh lists everything. A few
 thousand directory listings take seconds on a LAN.
 
-Rows are written in batched transactions (200 rows or 250 ms, like
-`probe_into`). A single transaction for tens of thousands of rows would block
-the UI's connection past its 5 s `busy_timeout` (`db/mod.rs:75`).
+Rows are written in batched transactions (100 rows or 50 ms, never across a
+network request), so the UI's connection never waits past its 5 s
+`busy_timeout`.
 
-### 3.2 Two tiers of metadata
+### 3.3 Probe on play
 
-1. **Stub rows straight away, only for single-track formats.** Standard
-   formats and the PSF family that the PSF readers handle (`psf`, `psf2`,
-   `gsf`, `usf`, `2sf` and their `mini*` forms) always produce exactly one
-   track per file, so
-   they get a `tracks` row from the listing alone:
-   - title from the file name **exactly as each reader would**: the raw file
-     stem for standard formats, whose lofty path falls back to it unparsed
-     (`reader.rs:206-209`, `:241`), and `parse_title_and_track_number`
-     (`reader.rs:497`, and the PSF-family readers, `psf_reader.rs:28`) for
-     the PSF family. So an untagged `01 Song.mp3` stub says "01 Song", as its
-     probe will;
-   - the parser is private to `tunante-codec`, which only the decoder may
-     link, so it moves to `tunante-core::vgm_path` and the readers call it
-     from there. The extension tables are already in `vgm_path`
-     (`STANDARD_EXTENSIONS`, `GME_EXTENSIONS`, `is_standard_format`); only a
-     "single track or may have subsongs" predicate is added beside them. It
-     excludes `ssf`, `dsf`, `qsf`, `ncsf` and their `mini*` forms: no PSF
-     reader handles them (`reader.rs:112-139`), so they go to the vgmstream
-     reader (`formats.c:187,595`), which may return `file#n`. 2.9 still
-     fetches their `_lib`s as PSF family;
-   - album or game from the folder name;
-   - console from the path through the existing classifier;
-   - codec from the extension;
-   - `duration_ms = 0`, which the library keeps and the queue now treats as
-     unknown (1.5).
+When a track's whole file set has been downloaded, for playback, for the
+prefetch window or for a pin (`NetCache::materialize` completed), its mirror
+path joins a queue (`NetCache::take_materialized`). `NetOps::tick`, which
+both apps call from their timers, drains it into one worker thread with its
+own database connection. Per file:
 
-   The folder can be browsed and played seconds after it is added. Stubs get
-   no scan stamp, so the deep pass picks them up.
+- skipped when its stamp already has the listed size (an index import or an
+  earlier probe described it) or a probe already failed at that size
+  (`net_files.probe_failed_stamp`);
+- a lease on the cached set (`lease_cached_set`, which never downloads), then
+  the normal `probe_with` on the mirror path, so the probe sees the whole
+  file set: a GME file's `.m3u` changes its subsong numbering and titles;
+- the rows are written as for an import: `insert_track` (ids kept by path),
+  a names-only row at the base path hands its playlist entries to `#1` and
+  goes, vanished `#k` rows are removed **before** the stamp is written
+  (`remove_tracks_by_paths` deletes the file's stamp), rating tombstones are
+  applied, and the file is stamped `(size, mtime or 0, flavor)`;
+- fallback names: a fallback album equal to a source UUID (a file in the
+  source's root folder) is replaced with the source's name, and a fallback
+  title or album taken from a renamed mirror name is replaced with the
+  remote name (2.6).
 
-   Formats that can hold subsongs (GME, KSS, vgmstream containers) get **no
-   stub**: their probe returns `file#1..#N`, so a `file` stub would never be
-   updated and anything added from it to a playlist would point at an orphan.
-   These files are small and their deep probe comes first (below), so they
-   appear within moments anyway.
-2. **Deep probe, in the background, at `Index` priority.** GME, KSS and
-   vgmstream files go first, then the rest. Per file:
-   - **The probe always sees the whole file set.** A GME file's `.m3u` changes
-     its subsong numbering and titles, so probing without it would store
-     `file#n` rows that do not match what plays.
-   - **Everything except big plain files** (all GME, KSS, PSF-family and
-     vgmstream files, and any plain file under 4 MB): download the file set
-     into the mirror, under a lease (2.6), and run the normal `probe_with` on
-     it. Afterwards the files are kept cached with `last_used_at = NULL`, so
-     they are the first thing eviction takes, unless keeping them would push
-     the cache past 80 % of the cap. In that case the files *this probe
-     downloaded* are deleted, except any that 4.1 protects (pinned, playing,
-     in the prefetch window, or leased by a ticket or **another probe**: two
-     vgmstream probes in one folder share companions).
-     Eviction triggered by an indexing download only removes never-played
-     (`NULL`), unleased files that are not art; when there are none left,
-     indexing stops keeping files at all. So indexing never evicts a file that was played.
-   - **Big plain files** (`mp3`, `flac`, `ogg`, `opus`, `m4a`, `wav`, … over
-     4 MB; these have no companions): a **sparse probe copy**. It is created
-     as `<data>/net/.probe/<uuid>/<parent folder name>/<file name>`, both in
-     their mirror (escaped) form, which keeps the extension and is legal on
-     the local OS. The file name matters because the readers choose the
-     format by extension; the parent name matters because the readers'
-     fallback album is the parent folder's name (`reader.rs:241-245`), which
-     step 5 maps back to the remote name.
-     `set_len(size)` gives the copy the real size. Then the first 512 KB are
-     written at offset 0 (extended to cover the whole ID3v2 tag or the FLAC
-     metadata blocks, whose sizes are in the first bytes), and the last
-     256 KB at the end (ID3v1, APEv2, Lyrics3, an `moov` atom at the end). The
-     copy is probed and deleted, and the path in the result is rewritten to
-     the mirror path before `insert_track`. Holes read as zeros, which tag
-     readers do not reach, and the file size is the real one, so a duration
-     estimated from size and bitrate is right.
-     - On Windows the file is marked sparse first (`FSCTL_SET_SPARSE`).
-       Otherwise NTFS fills the gap with real zeros on disk. If marking fails,
-       the sparse probe is skipped for that file.
-     - If the probe errors or returns no duration (an `m4a` with `moov` in the
-       middle, an odd container), the stub stays and `needs_full_probe = 1`.
-       The file is probed again the first time it is fully cached.
-3. Results are written with `insert_track`, which upserts on the path, so a
-   stub keeps its id and its playlist entries. For a multi-track file, any
-   `base#k` row that is no longer in the result is removed with
-   `remove_tracks_by_paths` **before** the new stamp is written:
-   `remove_tracks_by_paths` calls `forget_scan_stamps`, which strips `#k` and
-   deletes the file's stamp (`db/mod.rs:1290,1297-1303`).
-4. A failed probe writes its stamp to `net_files.probe_failed_stamp`, so the
-   file is not downloaded and probed again on every refresh until it changes
-   (today's scanner never stamps a failure, `scan.rs:300-307`, which is fine
-   locally but costs a download remotely).
-5. Fallback names: a fallback album equal to a source UUID (a file in the
-   source's root folder) is replaced with the source's name, and a fallback
-   title or album taken from a renamed mirror name is replaced with the
-   remote name (2.6).
+Changed rows raise `OpsEvent::LibraryChanged` at most every 5 s, and the
+library reloads on it. The cache therefore holds only what was played,
+prefetched or pinned.
 
-**The remote stamp** replaces `file_stamp` for mirror paths:
-`file_stamp_remote` returns the file's size and the newest mtime among the
-file and its listed companions that the probe reads (2.9: `.m3u` sidecars,
-TXTH files, the `.acb`/`.awb` partner), all taken from `net_files`. PSF libs
-are not in it: the PSF readers read only the file's own tags
-(`psf_reader.rs:14-60`, and the gsf, psf2, usf and 2sf readers alike), and
-the lib names live only inside the file's `[TAG]` block, which an evicted
-file no longer offers. The libs each file names are recorded in a
-`net_deps(path, dep_path)` table when the `[TAG]` block is read, for the pins
-and eviction rules (4.1, 4.2), not for the stamp. The
-folder's `_ratings.m3u` is fetched with the set, because the GME and
-vgmstream readers read ratings from it (`gme_reader.rs:340-343`), but it is
-**left out of the remote stamp**: otherwise a rating written on the server by
-another machine would reprobe, and so download again, every GME, PSF and
-vgmstream file in that folder, while remote ratings live in the database
-anyway (4.3). When there is no mtime, it uses a hash of the etags. The
-`flavor` is computed the same way as today, except that "does the sidecar
-exist" is answered from the listing, not from the disk, so evicting an
-`.m3u` does not change it. A changed `.m3u` on the server then changes the
-stamp and reprobes every track that uses it.
+PSF libs are recorded in `net_deps(path, dep_path)` when a file's `[TAG]`
+block is read during the download, for the pins and eviction rules (4.1,
+4.2).
 
-Throughput: the deep tier runs 2 transfers per source and the usual probe
-pool. On a LAN a 4 000-file VGM folder indexes in minutes, and anything can be
-played meanwhile, because a `Now` request jumps the queue.
+### 3.4 Folder art
 
-### 3.3 Folder art
+Covers are not fetched while indexing. The folder's chosen image
+(`pick_folder_image` over the listing or the index, `role = 'art'`) is
+fetched by the grid when it shows that folder, up to 5 MB; when it arrives,
+`art_dirty` makes the grid retry folders it had marked as having no art. Art
+counts toward the cap and is evicted last. Embedded art is read only from
+cached tracks.
 
-The indexer fetches, per directory, only the image that
-`tunante_art::folder::folder_image` would choose (cover, folder, front… names
-first, then the first image), up to 5 MB, as `role = 'art'`.
-`folder_image(dir)` reads the local directory (`folder.rs:18-22`), which is
-still empty before anything is downloaded, so its choice is split out into a
-pure `pick_folder_image(names)` that `folder_image` calls and the indexer
-calls with the listing. Art counts toward the cap and is evicted last: the
-eviction order goes by `role`, so art is never in the never-played group that
-goes first, nor something indexing-triggered eviction takes. To keep covers
-from overrunning the cap on their own (thousands of folders, a 2 GB phone
-cap), the indexer fetches art only while usage is under 80 % of the cap, and a
-cover that was evicted is not fetched again by a refresh: the grid fetches it
-on demand when it needs it. When it arrives, the indexer sets
-`art_dirty` so the grid thread retries folders it had marked as having no art.
-Embedded art is read only from cached tracks.
-
-### 3.4 Refresh and change detection
+### 3.5 Refresh and change detection
 
 - **When**: at startup if the source is reachable; on "Actualizar" (sidebar
   menu, status strip, Ajustes); and every *refresh interval* while the app
   runs. That interval is one global setting, `net.refresh_min` ("Comprobar
   cambios cada", 6.5; default 60, 0 turns it off), not a per-source value.
 - **What changes**:
-  - a new file gets a stub (if eligible) and a deep probe;
+  - with an index, the import of 3.1 does all of the below from the index
+    rows instead of a listing, and an unchanged index changes nothing;
+  - a new file gets a names-only row, or its index rows;
   - a gone file inside a folder that was listed successfully (never
     `role = 'local_art'`, which has no remote copy and so never appears in a
     listing) has its tracks removed with `remove_tracks_by_paths` (which also
@@ -1083,8 +1131,10 @@ Embedded art is read only from cached tracks.
     with the track, as a watcher `Removed` event does locally today. A whole
     folder that vanishes is not this case: it waits for confirmation (3.1);
   - a changed file (size, mtime or etag differ) loses its cached copy
-    (`cached = 0`, the file deleted) and is reprobed. Its rows keep their ids.
-    If it is pinned, it is queued again at `Offline` priority;
+    (`cached = 0`, the file deleted); its stamp no longer has the listed size,
+    so it is probed again the next time it is downloaded (3.3), or takes the
+    index's new rows. Its rows keep their ids. If it is pinned, it is queued
+    again at `Offline` priority;
   - in both cases, a file in the playing track's set or under a lease is
     deleted only when the track ends or the lease is released, because three
     cores reopen their files on seek. Until then **nothing is renamed over
@@ -1093,21 +1143,22 @@ Embedded art is read only from cached tracks.
     read the new bytes on their next seek, and on Windows the rename over an
     open file fails. The deferred deletion is tied to the old validator, not
     the path, so it can never delete the new copy;
-  - a changed companion changes the stamp of every track that uses it, so
-    those tracks are reprobed. The remote stamp (3.2) therefore includes
-    every companion in the set that the probe reads (`.m3u` sidecars, the
-    TXTH files, the `.acb`/`.awb` partner), all known from `net_files`;
-    `_ratings.m3u` and PSF libs (which the probe does not read) are left
-    out. Their cached copies stay, because
-    the audio file itself did not change.
+  - a changed companion is re-downloaded with its set the next time the
+    track plays; the server's next index run re-probes the tracks that use
+    it.
+- **Playback never depends on a fresh listing.** An index lists files the
+  client has not seen on the server; if a download answers `NotFound` or
+  `Changed` (another size), the track is marked unavailable in the cache
+  ("Ha cambiado o ya no está en el servidor…") until the next refresh reloads
+  the source.
 - **A source that suddenly lists nothing** (a renamed server path, an empty
   answer from a misconfigured share) is an error, not "every file was
   deleted". If a refresh lists zero entries for a root that had some, nothing
   is removed and the source shows an error, on every refresh, until the user
   confirms the removal ("La carpeta está vacía en el servidor. ¿Quitar sus N
-  pistas?"). Subfolders follow the same confirmation rule (3.1).
+  pistas?"). Subfolders follow the same confirmation rule (3.2).
 
-### 3.5 Offline
+### 3.6 Offline
 
 - A source is **offline** when `ping` or a listing fails with
   `NetError::Offline` (DNS failure, refused connection, 10 s timeout). Its
@@ -1197,7 +1248,7 @@ Embedded art is read only from cached tracks.
   etag or mtime match is what sync clients rely on.
 - A cached copy is valid while the last listing's validator equals the one it
   was downloaded under. A refresh that sees a new validator invalidates it
-  (3.4). Between refreshes, `prepare` does not check the server before playing
+  (3.5). Between refreshes, `prepare` does not check the server before playing
   a cached file: one `stat` per play is cheap on a LAN but stalls on a dead
   link. If a cached file fails to open (deleted by hand), it is downloaded
   again.
@@ -1269,7 +1320,7 @@ eight artboards, Tunante's dark palette from `ui/theme.slint`):
 | Desktop: server offline | warning banner, dimmed uncached rows, error card for a changed host key, skipped-tracks note |
 | Add connection: WebDAV | form, self-signed certificate panel, test result |
 | Add connection: SFTP + host key | key auth, first-use host key panel |
-| Ajustes › Red y caché | sources list, cache usage bar, cap, prefetch, refresh interval |
+| Ajustes › Biblioteca de red | sources list, cache usage bar, cap, prefetch, refresh interval |
 | Phone: library tree / remote folder offline / Ajustes | the narrow shell versions |
 
 The labels are Spanish `@tr()` source strings, as in the rest of the UI.
@@ -1372,19 +1423,29 @@ Actualizar or Reintentar link.
 
 ### 6.5 Settings ("Ajustes")
 
-A new nav page **Red y caché**, between Biblioteca and Carátulas. Inserting
+A new nav page **Biblioteca de red**, between Biblioteca and Carátulas. Inserting
 it renumbers the fixed `tab == 2..6` indices in `settings.slint:544-1142`.
 
 - Group "Carpetas de red": a list in the style of "Carpetas analizadas" with
   name, kind, URL, state, [Editar] and [Quitar], plus [Añadir carpeta de
   red…].
 - Group "Caché": a usage bar (cached · pinned · free), "Tamaño máximo",
-  "Precargar las siguientes" (0–10, default 3), "Indexar en segundo plano",
+  "Precargar las siguientes" (0–10, default 3), "Descargar en segundo plano"
+  (prefetch and pins; nothing else downloads in the background),
   "Con datos móviles" (section 5; shown only where metering can be detected),
-  [Vaciar caché] as an `ArmedPush` that keeps pins, and the location as a
-  `Note` with "Abrir carpeta".
+  [Vaciar caché] as an `ArmedPush`, and the location as a `Note` with "Abrir
+  carpeta". "Vaciar caché" (here, on the phone and on Android) runs
+  `NetCache::clear` on a worker: every cached file except pinned ones and
+  those in use (leases, the prefetch window), plus `.staging` (when no
+  download is running), `.probe` and `.orphans`; the note then says how much
+  it freed ("Caché vaciada: 1,2 GB liberados").
 - Group "Actualización": "Comprobar cambios cada" (off / 15 min / 1 h / 6 h),
-  the global `net.refresh_min` setting of 3.4.
+  the global `net.refresh_min` setting of 3.5.
+- **No server index** (3.1): the table's status strip for a source, the
+  phone strip and Android's source list show "No hay índice en el
+  servidor…" with how to create one (`tunante --index <carpeta>` on the
+  machine that has the files), and for SFTP a "Crear índice en el servidor"
+  button.
 - **Sources are filtered out of "Carpetas analizadas"** (desktop, and the
   phone `SettingsTab` list). Its × does a local removal and its toggle turns
   on watching, and neither is right for a source.
@@ -1424,9 +1485,9 @@ Each phase ends with something usable, and none leaves the app half-working.
    - The trait, the WebDAV backend, and the **custom TLS connector with
      pinning** (2.3; real work, not optional).
    - Credentials.
-   - Companion sets (2.9), `tunante_net::companions()`: the indexer's deep
-     probe, the remote stamps and the derived pins all need them, so they
-     come before phases 2 and 3.
+   - Companion sets (2.9), `tunante_net::companions()`: downloads, probe on
+     play and the derived pins all need them, so they come before phases 2
+     and 3.
    - The migration (`net_sources`, `net_dirs`, `net_files`, `net_pins`,
      `net_deps`, `net_rating_tombstones`),
      mirror layout with collision escaping, staging, and `NetCache`
@@ -1437,8 +1498,9 @@ Each phase ends with something usable, and none leaves the app half-working.
      `tunante.yml:592`.
    - A dev-only `--net-add <url>` CLI flag on `tunante`, like `--scan`.
 2. **Remote indexer.**
-   - `scan_remote` in `tunante-helper`: listing, stubs, deep probe with the
-     sparse probe, remote stamps, folder art, refresh, offline handling.
+   - `scan_remote` in `tunante-helper`: the server index (`tunante --index`,
+     finding and importing `.tunante-index`), the listing with names-only
+     rows as the fallback, probe on play, refresh, offline handling (3).
    - Every exclusion in 1.5: local scans, CLI and Android scans,
      `prune_missing`, `resolve_ratings`, the watcher and its toggles, adopting
      folders inside `<data>/net`, and the prefix exclusion in `child_dirs`,
@@ -1466,7 +1528,7 @@ Each phase ends with something usable, and none leaves the app half-working.
      prefetch window.
 4. **Desktop UI.** Sidebar rows and states, the connection dialog with
    `FormField`, the table column and strip (`TableRow.dim`/`net`,
-   `set_row_data`), the row menu, Ajustes › Red y caché, source names wherever
+   `set_row_data`), the row menu, Ajustes › Biblioteca de red, source names wherever
    roots are named, filtering sources out of "Carpetas analizadas", the
    onboarding link, the source branch of the root context menu (6.1), the
    transport's third line (6.4), and embedded art only for cached files
@@ -1499,13 +1561,14 @@ Each phase ends with something usable, and none leaves the app half-working.
 - **R4: mirror paths as keys.** Moving the data dir moves every remote track's
   path. Keeping the mirror next to the database, which moves with it, limits
   this. A proper "move cache" is phase 7.
-- **R5: sparse probe correctness.** A reader that seeks into a hole reads
-  zeros and might report a wrong value instead of failing. The fallback
-  (`needs_full_probe` on an error or a zero duration) catches failures, not
-  wrong values that look right.
+- **R5: a stale server index.** The index describes the files as they were
+  when `tunante --index` last ran. A file changed since then plays (the
+  download validates by size, and a mismatch marks it unavailable until the
+  next refresh) and is probed again from its cached copy; the index only
+  catches up when it is rebuilt, so it should run from a timer on the server.
 - **R6: the indexer and the UI share the database.** Batched transactions
-  (3.1) keep each write short, but a big first index still means minutes of
-  frequent writes next to the UI's own.
+  (3.1, 3.2) keep each write short, but importing a big index still means a
+  minute of frequent writes next to the UI's own.
 - **R7: dependency size.** russh, tokio and quick-xml (today only a
   build-time dependency, through wayland-scanner) grow
   every image, the Android `.so` included; keyring every `apps/tunante`
@@ -1529,8 +1592,8 @@ Each phase ends with something usable, and none leaves the app half-working.
    trade between bandwidth and silent misses?
 7. Tests that would be worth having (none written, per the no-tests rule): a
    companion-set test over a fixture folder with a minipsf and its psflib in a
-   parent directory, and a test that a sparse probe copy of an MP3 and a FLAC
-   gives the same tags and duration as the full file.
+   parent directory, and a test that importing a `.tunante-index` for a
+   subfolder source re-bases every path.
 
 ## 10. Review log
 
@@ -1871,3 +1934,16 @@ mirror. Cosmetic notes from the last round, left to implementation: compare
 the `opus` extension case-insensitively, keep Android's seek bar from showing
 a pending `start_ms` as full, and let the sleep timer behave the same while a
 ticket is open on both platforms.
+
+**After field use: the server index replaced the deep probe.** Indexing a
+real collection over the network turned out to mean downloading most of it:
+the deep probe fetched every GME, PSF and vgmstream set whole and the head
+and tail of every big plain file, and kept the cache churning for hours on a
+30 000-file source. The rule now is that indexing never downloads a music
+file. The machine that has the files builds `.tunante-index` with
+`tunante --index <folder>` (3.1), and a client imports it in about a minute,
+or in seconds when it has not changed. Without one, a source has names-only
+rows (3.2), and a file's tags and durations are read from its cached copy
+once it is played or pinned (3.3). The sparse probe, the indexing art pass,
+`full_probe` at `Index` priority and the remote stamps over companions were
+removed with it.

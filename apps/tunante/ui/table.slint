@@ -511,6 +511,47 @@ export component TrackTable inherits Rectangle {
             }
         }
 
+        if Net.scope-id != "" && Net.scope-index != "": Rectangle {
+            height: max(32px, ixl.preferred-height);
+            background: Theme.bg-tertiary;
+            border-radius: 6px;
+            ixl := HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 10px;
+                Text {
+                    text: Net.scope-index;
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+                if Net.scope-can-build-index: Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 22px;
+                    width: ibt.preferred-width + 16px;
+                    border-radius: 4px;
+                    background: iba.has-hover && !Net.scope-building-index ? Theme.bg-hover : transparent;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                    ibt := Text {
+                        text: Net.scope-building-index ? @tr("Creando el índice…") : @tr("Crear índice en el servidor");
+                        color: Theme.accent;
+                        font-size: Theme.font-small;
+                    }
+                    iba := TouchArea {
+                        mouse-cursor: Net.scope-building-index ? default : pointer;
+                        clicked => {
+                            if (!Net.scope-building-index) { Net.build-index(Net.scope-id); }
+                        }
+                    }
+                }
+            }
+        }
+
         // --- Header ---
         header := Rectangle {
             height: 30px;

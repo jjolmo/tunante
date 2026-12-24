@@ -1,4 +1,5 @@
 mod classification;
+mod index;
 pub mod models;
 pub mod net;
 mod schema;
