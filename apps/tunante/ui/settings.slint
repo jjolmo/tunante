@@ -740,6 +740,11 @@ export component DesktopSettings inherits Rectangle {
                                             clicked => { root.add-folder(); }
                                         }
                                         Push {
+                                            label: @tr("Añadir carpeta de red…");
+                                            enabled: Net.available;
+                                            clicked => { Net.open-add(); }
+                                        }
+                                        Push {
                                             label: @tr("Volver a analizar");
                                             clicked => { root.rescan(); }
                                         }

@@ -385,6 +385,11 @@ export component SettingsTab inherits Rectangle {
             value: "＋";
             clicked => { root.add-folder(); }
         }
+        if Net.available: SettingRow {
+            label: @tr("Añadir una carpeta de red");
+            value: "＋";
+            clicked => { Net.open-add(); }
+        }
         // The library's roots, each removable and watchable — the row the
         // old desktop had and this app shipped without: a wrong folder was
         // forever.

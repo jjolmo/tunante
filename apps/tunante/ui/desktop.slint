@@ -893,10 +893,8 @@ export component DesktopShell inherits Rectangle {
                     }
                     if key == "folders": VerticalLayout {
                         spacing: 2px;
-                    // Shown with no folders too while network folders work:
-                    // its "＋ Carpeta de red…" is the sidebar's way in.
-                    if si > 0 && root.show-folders && (root.pinned-folders.length > 0 || Net.available): Rectangle { height: Theme.compact ? 2px : Theme.gap; }
-                    if root.show-folders && (root.pinned-folders.length > 0 || Net.available): SectionHeader {
+                    if si > 0 && root.show-folders && root.pinned-folders.length > 0: Rectangle { height: Theme.compact ? 2px : Theme.gap; }
+                    if root.show-folders && root.pinned-folders.length > 0: SectionHeader {
                         title: @tr("Carpetas");
                         draggable: true;
                         drag-started => { root.sec-src = si; root.sec-drop = -1; root.sec-drag-active = false; }
@@ -1076,22 +1074,6 @@ export component DesktopShell inherits Rectangle {
                                 }
                             }
                         }
-                    }
-                    if root.show-folders && !root.collapse-carpetas && Net.available: Rectangle {
-                        height: Theme.compact ? 26px : 34px;
-                        border-radius: 6px;
-                        background: nft.has-hover ? Theme.bg-hover : transparent;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            Text {
-                                text: "＋ " + @tr("Carpeta de red…");
-                                color: nft.has-hover ? Theme.text-primary : Theme.text-secondary;
-                                font-size: Theme.font-body;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-                        nft := TouchArea { clicked => { Net.open-add(); } }
                     }
 
                     }

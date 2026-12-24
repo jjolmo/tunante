@@ -2000,3 +2000,6 @@ msgstr "Limpar o cache?"
 
 msgid "＋ Añadir carpeta de red"
 msgstr "＋ Adicionar pasta de rede"
+
+msgid "Añadir una carpeta de red"
+msgstr "Adicionar uma pasta de rede"
