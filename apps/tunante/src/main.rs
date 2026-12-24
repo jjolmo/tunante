@@ -63,6 +63,8 @@ mod osd_layer;
 mod output;
 mod filedialog;
 mod picker;
+mod netlink;
+mod netsetup;
 mod player;
 mod single;
 mod store;
@@ -296,6 +298,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let dbfile = store::resolve()?;
     let db = Database::new(&dbfile)?;
+    let net = netsetup::start(&dbfile, &db);
 
     if let Some(folder) = &scan_target {
         eprintln!("escaneando {}…", folder.display());
@@ -946,6 +949,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // never handed back, because re-taking the device on a track change is what
     // makes the gap between tracks audible.
     let player = Rc::new(RefCell::new(player::Player::new().ok()));
+    if let (Some(p), Some(n)) = (player.borrow_mut().as_mut(), net.as_ref()) {
+        p.set_net(n.clone());
+        p.set_prefetch(netsetup::prefetch_setting(&db));
+    }
     if player.borrow().is_none() {
         eprintln!("aviso: no hay salida de audio; la interfaz funciona, el sonido no");
     }
@@ -1200,19 +1207,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // 0 = always) — a mid-song resume a day later is noise.
                     && saved.resume_allowed(&db);
                 if let Some(p) = player.borrow_mut().as_mut() {
+                    // Paused-or-not and the position travel down the start
+                    // chain, so a remote track still downloading (or offline)
+                    // keeps them instead of a pause and seek landing elsewhere.
                     let played = match (start, outside) {
                         (Some(i), _) => {
                             p.set_tracks(tracks);
-                            p.play_index(i)
+                            p.play_index_at(i, resume, saved.position_ms)
                         }
-                        (None, Some((t, k))) => p.play_outside(t, tracks, k),
+                        (None, Some((t, k))) => p.play_outside_at(t, tracks, k, resume, saved.position_ms),
                         (None, None) => unreachable!("checked above"),
                     };
                     if played.is_ok() {
-                        if !resume {
-                            p.toggle_play();           // straight to paused
-                        }
-                        p.seek(saved.position_ms);
                         push_now_playing(&ui, p);
                     }
                     refresh_queue(p, &queue_model);
@@ -6795,8 +6801,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 if p.poll_track_end() {
-                    adopt_pending_context(p, &db);
                     push_now_playing(&ui, p);
+                    sync_queue_marker(p, &queue_model);
+                }
+                // One place adopts a pending context, whatever advanced the
+                // queue: the network gate's skips start tracks from deep in
+                // the start chain, where no caller would see the request.
+                if p.take_pending_context().is_some() {
+                    adopt_pending_context(p, &db);
                     sync_queue_marker(p, &queue_model);
                 }
 
@@ -8632,7 +8644,11 @@ fn adopt_pending_context(p: &mut player::Player, db: &Database) {
         .map(|d| d.to_string_lossy().to_string())
         .unwrap_or_default();
         let tracks = library::folder_context(db, &folder);
-        if !tracks.is_empty() {
+        if tracks.is_empty() {
+            // Its folder has no rows any more: drop the request, or the timer
+            // that adopts it would ask again every tick.
+            p.clear_pending_context();
+        } else {
             p.adopt_context(tracks, &t.id);
         }
     }

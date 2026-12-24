@@ -13,6 +13,35 @@ use tunante_audio::AudioEngine;
 use tunante_core::db::models::Track;
 use tunante_core::{PlayQueue, RepeatMode};
 
+use crate::netlink::{Lease, NetCache, Prepared, TicketStatus};
+
+/// Which way a skip over unavailable tracks moves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dir {
+    Next,
+    Prev,
+}
+
+/// A remote track the player is waiting for (docs/network-folder-plan.md
+/// §2.7). `id: None` is a dormant ticket: nothing playable was found, and it
+/// only keeps the requested track and position until Play retries.
+struct Ticket {
+    id: Option<u64>,
+    track: Track,
+    autoplay: bool,
+    start_ms: u64,
+    dir: Dir,
+}
+
+/// State kept across a run of skips over unavailable tracks.
+struct SkipRun {
+    count: usize,
+    snapshot: PlayQueue,
+    origin: Track,
+    origin_ms: u64,
+    reason: String,
+}
+
 /// A crossfade in flight. The desktop ran this on a thread against a Mutex;
 /// here the player lives in an `Rc`, so the fade is a state machine stepped
 /// by a 25 ms Slint timer that only runs while there is one.
@@ -24,6 +53,8 @@ enum Fade {
         steps: u32,
         path: String,
         hint: i64,
+        /// The incoming file set, kept from eviction until the engine loads it.
+        lease: Option<Lease>,
     },
     /// Ramping the new track up to the user's volume.
     In { step: u32, steps: u32 },
@@ -45,6 +76,15 @@ pub struct Player {
     /// user-queued "play next" track plays while the context index stays
     /// put — the queue is the map, this is where the needle is.
     now: Option<Track>,
+    net: Option<NetCache>,
+    ticket: Option<Ticket>,
+    /// The loaded track's file set while it is loaded, playing or paused.
+    lease: Option<Lease>,
+    skip: Option<SkipRun>,
+    /// A message for the UI: tracks skipped because their source is offline.
+    toast: Option<String>,
+    /// How many upcoming tracks to prefetch (0 disables).
+    prefetch: usize,
 }
 
 impl Player {
@@ -58,6 +98,12 @@ impl Player {
             fade: Fade::Idle,
             fade_kick: None,
             now: None,
+            net: None,
+            ticket: None,
+            lease: None,
+            skip: None,
+            toast: None,
+            prefetch: 3,
         };
         // The engine's default is the desktop's 0.8; this app has always
         // started at full volume and the session restore adjusts it after.
@@ -86,6 +132,40 @@ impl Player {
         self.engine.output_lost()
     }
 
+    pub fn set_net(&mut self, net: NetCache) {
+        self.net = Some(net);
+    }
+
+    pub fn set_prefetch(&mut self, k: usize) {
+        self.prefetch = k;
+        self.update_window();
+    }
+
+    /// Whether the player is waiting for a remote track to download.
+    pub fn loading(&self) -> bool {
+        self.ticket.as_ref().map(|t| t.id.is_some()).unwrap_or(false)
+    }
+
+    /// Bytes (done, total) of the downloads the player waits for.
+    pub fn loading_progress(&self) -> (u64, u64) {
+        match (&self.net, self.loading()) {
+            (Some(n), true) => n.ticket_progress(),
+            _ => (0, 0),
+        }
+    }
+
+    pub fn take_toast(&mut self) -> Option<String> {
+        self.toast.take()
+    }
+
+    /// Prefetch the next tracks in play order.
+    pub fn update_window(&self) {
+        let Some(net) = &self.net else { return };
+        let (upcoming, _) = self.queue.upcoming(self.prefetch, true);
+        let paths: Vec<String> = upcoming.into_iter().map(|t| t.path).collect();
+        net.set_window(&paths);
+    }
+
     pub fn set_fade_kick(&mut self, kick: impl Fn() + 'static) {
         self.fade_kick = Some(Box::new(kick));
     }
@@ -96,17 +176,20 @@ impl Player {
         let user = self.engine.volume();
         match &mut self.fade {
             Fade::Idle => false,
-            Fade::Out { step, steps, path, hint } => {
+            Fade::Out { step, steps, path, hint, lease } => {
                 *step += 1;
                 let t = *step as f32 / *steps as f32;
                 self.engine.set_player_volume_raw(user * (1.0 - t));
                 if *step >= *steps {
-                    let (path, hint, steps) = (path.clone(), *hint, *steps);
+                    let (path, hint, steps, lease) = (path.clone(), *hint, *steps, lease.take());
                     match self
                         .engine
                         .play_file_at_volume(std::path::Path::new(&path), hint, 0.0)
                     {
-                        Ok(()) => self.fade = Fade::In { step: 0, steps },
+                        Ok(()) => {
+                            self.lease = lease;
+                            self.fade = Fade::In { step: 0, steps };
+                        }
                         Err(e) => {
                             eprintln!("no se pudo reproducir: {e}");
                             self.engine.set_player_volume_raw(user);
@@ -138,12 +221,13 @@ impl Player {
     fn settle_fade(&mut self) {
         match std::mem::replace(&mut self.fade, Fade::Idle) {
             Fade::Idle => {}
-            Fade::Out { path, hint, .. } => {
-                if let Err(e) = self
+            Fade::Out { path, hint, lease, .. } => {
+                match self
                     .engine
                     .play_file_at_volume(std::path::Path::new(&path), hint, self.engine.volume())
                 {
-                    eprintln!("no se pudo reproducir: {e}");
+                    Ok(()) => self.lease = lease,
+                    Err(e) => eprintln!("no se pudo reproducir: {e}"),
                 }
             }
             Fade::In { .. } => {
@@ -210,6 +294,11 @@ impl Player {
 
     pub fn adopt_context(&mut self, tracks: Vec<Track>, current_id: &str) {
         self.queue.update_context(tracks, current_id);
+        self.update_window();
+    }
+
+    pub fn clear_pending_context(&mut self) {
+        self.queue.clear_pending_context();
     }
 
     /// Play a user-queued row right now, jumping the line it was already in.
@@ -226,6 +315,30 @@ impl Player {
         self.play_current()
     }
 
+    /// As `play_index`, paused or not, from a position: session restore. The
+    /// position travels with the start so a track still downloading (or
+    /// unavailable) keeps it.
+    pub fn play_index_at(&mut self, index: usize, autoplay: bool, start_ms: u64) -> Result<(), String> {
+        self.queue.play_index(index);
+        match self.queue.current().cloned() {
+            Some(t) => self.start_track_with(t, autoplay, start_ms, Dir::Next),
+            None => Ok(()),
+        }
+    }
+
+    /// As `play_outside`, paused or not, from a position.
+    pub fn play_outside_at(
+        &mut self,
+        track: Track,
+        tracks: Vec<Track>,
+        next: usize,
+        autoplay: bool,
+        start_ms: u64,
+    ) -> Result<(), String> {
+        self.queue.update_context_resuming_at(tracks, next);
+        self.start_track_with(track, autoplay, start_ms, Dir::Next)
+    }
+
     fn play_current(&mut self) -> Result<(), String> {
         match self.queue.current().cloned() {
             Some(t) => self.start_track(t),
@@ -238,32 +351,175 @@ impl Player {
     /// are not the context's current, and re-reading `queue.current()` after a
     /// pop would play the wrong file.
     fn start_track(&mut self, track: Track) -> Result<(), String> {
+        self.start_track_with(track, true, 0, Dir::Next)
+    }
+
+    fn start_track_prev(&mut self, track: Track) -> Result<(), String> {
+        self.start_track_with(track, true, 0, Dir::Prev)
+    }
+
+    /// Cancel a running crossfade and put the raw volume back, as `stop` does.
+    fn cancel_fade(&mut self) {
+        self.fade = Fade::Idle;
+        let user = self.engine.volume();
+        self.engine.set_player_volume_raw(user);
+    }
+
+    fn drop_ticket(&mut self) {
+        if let Some(t) = self.ticket.take() {
+            if let (Some(id), Some(net)) = (t.id, &self.net) {
+                net.drop_ticket(id);
+            }
+        }
+    }
+
+    /// The one place a track starts, through the network gate
+    /// (docs/network-folder-plan.md §2.7).
+    fn start_track_with(&mut self, track: Track, autoplay: bool, start_ms: u64, dir: Dir) -> Result<(), String> {
+        self.drop_ticket();
+        let prepared = match &self.net {
+            Some(net) => net.prepare(&track.path),
+            None => Prepared::Local,
+        };
+        let lease = match prepared {
+            Prepared::Local => None,
+            Prepared::Ready(lease) => Some(lease),
+            Prepared::Pending(id) => {
+                self.cancel_fade();
+                self.engine.stop();
+                self.lease = None;
+                self.now = Some(track.clone());
+                self.ticket = Some(Ticket { id: Some(id), track, autoplay, start_ms, dir });
+                self.update_window();
+                return Ok(());
+            }
+            Prepared::Unavailable(reason) => {
+                self.cancel_fade();
+                return self.skip_unavailable(track, autoplay, start_ms, dir, reason);
+            }
+        };
+        self.play_loaded(track, autoplay, start_ms, lease)
+    }
+
+    /// Hand a complete local file to the engine.
+    fn play_loaded(&mut self, track: Track, autoplay: bool, start_ms: u64, lease: Option<Lease>) -> Result<(), String> {
+        if let Some(run) = self.skip.take() {
+            if run.count > 0 {
+                self.toast = Some(format!("{}: {} pistas saltadas", run.reason, run.count));
+            }
+        }
         let (path, hint) = (track.path.clone(), track.duration_ms);
         self.now = Some(track);
 
         // A fade is a transition: it only makes sense when something is
         // audible. Starting from stopped or paused plays immediately — the
         // same gate the desktop's should_fade tests pinned down.
-        if self.engine.fade_on_track_change()
+        if autoplay
+            && start_ms == 0
+            && self.engine.fade_on_track_change()
             && self.engine.fade_seconds() > 0.0
             && self.engine.is_playing()
         {
             let half_ms = (self.engine.fade_seconds() * 500.0) as u32;
             let steps = (half_ms / 25).max(1);
-            self.fade = Fade::Out { step: 0, steps, path, hint };
+            self.fade = Fade::Out { step: 0, steps, path, hint, lease };
             if let Some(kick) = &self.fade_kick {
                 kick();
             }
+            self.update_window();
             return Ok(());
         }
 
         self.fade = Fade::Idle;
-        self.engine
-            .play_file(Path::new(&path), hint)
-            .map_err(|e| e.to_string())
+        let r = self.engine.play_file(Path::new(&path), hint).map_err(|e| e.to_string());
+        self.lease = lease;
+        if r.is_ok() {
+            if !autoplay {
+                self.engine.pause();
+            }
+            if start_ms > 0 {
+                let _ = self.engine.seek(start_ms.min(self.engine.duration_ms().max(start_ms)));
+            }
+        }
+        self.update_window();
+        r
+    }
+
+    /// Skip over a track whose source is offline, in the direction of the
+    /// move. When nothing is playable, restore the queue and keep the asked
+    /// track and position in a dormant ticket.
+    fn skip_unavailable(&mut self, track: Track, autoplay: bool, start_ms: u64, dir: Dir, reason: String) -> Result<(), String> {
+        if self.skip.is_none() {
+            self.skip = Some(SkipRun {
+                count: 0,
+                snapshot: self.queue.clone(),
+                origin: track.clone(),
+                origin_ms: start_ms,
+                reason: reason.clone(),
+            });
+        }
+        let limit = self.queue.tracks().len() + self.queue.get_user_queue().len() + 1;
+        let run = self.skip.as_mut().expect("just set");
+        run.count += 1;
+        let exhausted = run.count > limit;
+        let next = if exhausted {
+            None
+        } else if dir == Dir::Prev {
+            self.queue.prev()
+        } else {
+            self.queue.next()
+        };
+        match next {
+            Some(t) => self.start_track_with(t, autoplay, 0, dir),
+            None => {
+                let run = self.skip.take().expect("still set");
+                self.engine.stop();
+                self.lease = None;
+                self.queue = run.snapshot;
+                self.now = Some(run.origin.clone());
+                self.ticket = Some(Ticket {
+                    id: None,
+                    track: run.origin,
+                    autoplay: false,
+                    start_ms: run.origin_ms,
+                    dir,
+                });
+                self.toast = Some(run.reason);
+                Ok(())
+            }
+        }
+    }
+
+    /// Resolve an open ticket. Returns whether something changed.
+    fn poll_ticket(&mut self) -> bool {
+        let Some(t) = &self.ticket else { return false };
+        let (Some(id), Some(net)) = (t.id, &self.net) else { return false };
+        match net.poll_ticket(id) {
+            TicketStatus::Pending { .. } => false,
+            TicketStatus::Ready(lease) => {
+                let t = self.ticket.take().expect("checked");
+                let _ = self.play_loaded(t.track, t.autoplay, t.start_ms, Some(lease));
+                true
+            }
+            TicketStatus::Failed(reason) => {
+                let t = self.ticket.take().expect("checked");
+                let _ = self.skip_unavailable(t.track, t.autoplay, t.start_ms, t.dir, reason);
+                true
+            }
+        }
     }
 
     pub fn toggle_play(&mut self) {
+        if let Some(t) = &mut self.ticket {
+            if t.id.is_some() {
+                t.autoplay = !t.autoplay;
+            } else {
+                // Dormant: Play retries the download.
+                let t = self.ticket.take().expect("checked");
+                let _ = self.start_track_with(t.track, true, t.start_ms, t.dir);
+            }
+            return;
+        }
         self.settle_fade();
         if self.engine.is_playing() {
             self.engine.pause();
@@ -273,7 +529,10 @@ impl Player {
     }
 
     pub fn is_playing(&self) -> bool {
-        self.engine.is_playing()
+        match &self.ticket {
+            Some(t) => t.id.is_some() && t.autoplay,
+            None => self.engine.is_playing(),
+        }
     }
 
     pub fn next(&mut self) -> Result<(), String> {
@@ -298,12 +557,15 @@ impl Player {
 
     pub fn prev(&mut self) -> Result<(), String> {
         match self.queue.prev() {
-            Some(t) => self.start_track(t),
+            Some(t) => self.start_track_prev(t),
             None => Ok(()),
         }
     }
 
     pub fn stop(&mut self) {
+        self.drop_ticket();
+        self.skip = None;
+        self.lease = None;
         self.fade = Fade::Idle;
         self.now = None;
         let user = self.engine.volume();
@@ -358,6 +620,11 @@ impl Player {
     /// bar lands where the finger left it rather than snapping back while the
     /// helper catches up.
     pub fn seek(&mut self, ms: u64) {
+        if let Some(t) = &mut self.ticket {
+            // Clamped when the ticket resolves; the duration is 0 until then.
+            t.start_ms = ms;
+            return;
+        }
         let _ = self.engine.seek(ms.min(self.engine.duration_ms()));
     }
 
@@ -454,11 +721,17 @@ impl Player {
     }
 
     pub fn position_ms(&self) -> u64 {
-        self.engine.position_ms()
+        match &self.ticket {
+            Some(t) => t.start_ms,
+            None => self.engine.position_ms(),
+        }
     }
 
     pub fn duration_ms(&self) -> u64 {
-        self.engine.duration_ms()
+        match &self.ticket {
+            Some(_) => 0,
+            None => self.engine.duration_ms(),
+        }
     }
 
     /// Advance the queue if the current track has run out.
@@ -468,6 +741,9 @@ impl Player {
     /// pull from it, during which rodio would otherwise report the track as
     /// already over.
     pub fn poll_track_end(&mut self) -> bool {
+        if self.ticket.is_some() {
+            return self.poll_ticket();
+        }
         if self.engine.track_finished() {
             let _ = self.next();
             return true;

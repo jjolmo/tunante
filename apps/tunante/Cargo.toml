@@ -24,6 +24,8 @@ tunante-audio = { path = "../../crates/tunante-audio" }
 # Shared with tunante-android, which needs exactly the same thing.
 tunante-helper = { path = "../../crates/tunante-helper" }
 tunante-art = { path = "../../crates/tunante-art" }
+# Network folders (WebDAV/SFTP) through a local mirror; see docs/network-folder-plan.md.
+tunante-net = { path = "../../crates/tunante-net", optional = true }
 
 serde_json = "1"
 walkdir = "2"
@@ -164,9 +166,10 @@ tray-icon = { version = "0.21", default-features = false, optional = true }
 rfd = { version = "0.16", default-features = false }
 
 [features]
-default = ["tray", "updater"]
+default = ["tray", "updater", "net"]
 tray = ["dep:ksni", "dep:tray-icon", "dep:smithay-client-toolkit", "dep:objc2", "dep:block2", "dep:objc2-app-kit", "dep:windows-sys"]
 updater = ["dep:ureq"]
+net = ["dep:tunante-net", "tunante-net/keyring", "tunante-helper/net"]
 
 [build-dependencies]
 slint-build = "1.17"
