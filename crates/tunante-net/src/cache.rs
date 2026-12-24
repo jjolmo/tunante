@@ -220,6 +220,7 @@ struct Inner {
     metered: AtomicBool,
     background: AtomicBool,
     dirty: AtomicBool,
+    art_dirty: AtomicBool,
 }
 
 /// Cheap to clone; every clone is the same cache.
@@ -262,6 +263,7 @@ impl NetCache {
             metered: AtomicBool::new(false),
             background: AtomicBool::new(true),
             dirty: AtomicBool::new(true),
+            art_dirty: AtomicBool::new(false),
         });
         let cache = NetCache { inner };
         cache.reload_sources();
@@ -835,6 +837,24 @@ impl NetCache {
         let idx = self.index_of(&src).ok_or(NetError::NotFound)?;
         let remote = idx.by_path.get(&base).cloned().ok_or(NetError::NotFound)?;
         self.materialize(&src, &remote, prio, cancel)
+    }
+
+    /// Fetch one file alone, without its set (folder art).
+    pub fn fetch_file_blocking(&self, path: &str, prio: Priority, cancel: &AtomicBool) -> Result<(), NetError> {
+        let src = self.source_of(path).ok_or(NetError::NotFound)?;
+        let idx = self.index_of(&src).ok_or(NetError::NotFound)?;
+        let remote = idx.by_path.get(path).cloned().ok_or(NetError::NotFound)?;
+        self.download(&src, &idx, &remote, prio, cancel)?;
+        if Path::new(path).extension().is_some() {
+            self.inner.art_dirty.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Whether folder art arrived since the last call: the grid retries
+    /// folders it had marked as having none.
+    pub fn take_art_dirty(&self) -> bool {
+        self.inner.art_dirty.swap(false, Ordering::Relaxed)
     }
 
     fn enqueue(&self, src: &str, remote: &str, prio: Priority, ticket: Option<u64>) {

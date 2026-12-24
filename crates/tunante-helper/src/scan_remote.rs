@@ -363,8 +363,30 @@ fn run(
         return Ok(summary);
     }
     cache.reload_index(source_id);
+    art_pass(db, cache, source_id, cancel);
     probe_pass(db, cache, &*fs, &src, opts, cancel, &blocked, on_progress, &mut summary);
     Ok(summary)
+}
+
+/// §3.3: fetch each folder's chosen image, up to 5 MB, only while the cache
+/// is under 80 % of its cap, and never again once it was evicted (the grid
+/// asks for it then). `last_used_at` marks "fetched once".
+fn art_pass(db: &Database, cache: &NetCache, source_id: &str, cancel: &AtomicBool) {
+    const ART_MAX: i64 = 5 * 1024 * 1024;
+    let rows = db.net_files(source_id).unwrap_or_default();
+    for row in rows.iter().filter(|r| r.role == "art" && !r.cached && r.last_used_at.is_none() && r.size <= ART_MAX) {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let cap = cache.cap_bytes();
+        if cap > 0 && cache.usage().0 >= cap / 10 * 8 {
+            return;
+        }
+        if cache.fetch_file_blocking(&row.path, tunante_net::cache::Priority::Index, cancel).is_ok() {
+            let _ = db.touch_net_files(std::slice::from_ref(&row.path));
+        }
+    }
+    cache.reload_index(source_id);
 }
 
 struct DirJob {
