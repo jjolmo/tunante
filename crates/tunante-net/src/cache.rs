@@ -221,6 +221,10 @@ struct Inner {
     background: AtomicBool,
     dirty: AtomicBool,
     art_dirty: AtomicBool,
+    /// Cache state changed since the index was built: mirror path → the
+    /// cached copy's (size, etag, mtime), or None once evicted. Updated in
+    /// place, so a finished download never clones a whole source's index.
+    overlay: Mutex<HashMap<String, Option<(i64, Option<String>, Option<i64>)>>>,
 }
 
 /// Cheap to clone; every clone is the same cache.
@@ -264,6 +268,7 @@ impl NetCache {
             background: AtomicBool::new(true),
             dirty: AtomicBool::new(true),
             art_dirty: AtomicBool::new(false),
+            overlay: Mutex::new(HashMap::new()),
         });
         let cache = NetCache { inner };
         cache.reload_sources();
@@ -341,6 +346,8 @@ impl NetCache {
         if let Some(s) = self.inner.sources.lock().get_mut(source_id) {
             s.index = Arc::new(SourceIndex::build(files));
         }
+        let root = self.inner.root.join(source_id).to_string_lossy().to_string();
+        self.inner.overlay.lock().retain(|p, _| !p.starts_with(&root));
         self.inner.sets.lock().clear();
         self.inner.dirty.store(true, Ordering::Relaxed);
     }
@@ -620,7 +627,7 @@ impl NetCache {
         let Some(row) = row else {
             return FileStatus::Remote;
         };
-        if row.cached {
+        if self.is_cached(&row) {
             return if row.pinned {
                 FileStatus::Pinned
             } else {
@@ -699,7 +706,7 @@ impl NetCache {
 
     fn local_bytes(&self, idx: &SourceIndex, remote: &str) -> Option<Vec<u8>> {
         let row = idx.files.get(remote)?;
-        if !row.cached {
+        if !self.is_cached(row) {
             return None;
         }
         std::fs::read(&row.path).ok()
@@ -711,11 +718,24 @@ impl NetCache {
             .collect()
     }
 
-    fn all_present(idx: &SourceIndex, set: &[String]) -> bool {
+    fn all_present(&self, idx: &SourceIndex, set: &[String]) -> bool {
         set.iter().all(|r| match idx.files.get(r) {
-            Some(row) => row.cached && Path::new(&row.path).is_file(),
+            Some(row) => self.is_cached(row) && Path::new(&row.path).is_file(),
             None => false,
         })
+    }
+
+    /// The row's cache columns with the in-place overlay applied.
+    fn cache_view(&self, row: &NetFileRow) -> (bool, i64, Option<String>, Option<i64>) {
+        match self.inner.overlay.lock().get(&row.path) {
+            Some(Some((size, etag, mtime))) => (true, *size, etag.clone(), *mtime),
+            Some(None) => (false, 0, None, None),
+            None => (row.cached, row.cached_size, row.cached_etag.clone(), row.cached_mtime),
+        }
+    }
+
+    fn is_cached(&self, row: &NetFileRow) -> bool {
+        self.cache_view(row).0
     }
 
     /// Take a lease on mirror paths.
@@ -750,7 +770,7 @@ impl NetCache {
         let known = self.inner.sets.lock().get(&base).cloned();
         let set = known.unwrap_or_else(|| self.known_set(&idx, &remote));
         let complete_known = self.inner.sets.lock().contains_key(&base);
-        if Self::all_present(&idx, &set) && (complete_known || !needs_content_pass(&remote)) {
+        if self.all_present(&idx, &set) && (complete_known || !needs_content_pass(&remote)) {
             let paths = Self::set_paths(&idx, &set);
             let _ = self.inner.db.lock().touch_net_files(&paths);
             return Prepared::Ready(self.lease(paths));
@@ -1087,10 +1107,11 @@ impl NetCache {
     ) -> Result<(), NetError> {
         let row = idx.files.get(remote).ok_or(NetError::NotFound)?.clone();
         let target = PathBuf::from(&row.path);
-        let valid = row.cached
-            && row.cached_size == row.size
-            && (row.etag.is_none() || row.cached_etag == row.etag)
-            && (row.mtime.is_none() || row.cached_mtime == row.mtime || row.etag.is_some());
+        let (cached, cached_size, cached_etag, cached_mtime) = self.cache_view(&row);
+        let valid = cached
+            && cached_size == row.size
+            && (row.etag.is_none() || cached_etag == row.etag)
+            && (row.mtime.is_none() || cached_mtime == row.mtime || row.etag.is_some());
         if valid && target.is_file() {
             return Ok(());
         }
@@ -1196,23 +1217,11 @@ impl NetCache {
             .db
             .lock()
             .set_net_file_cached(path, true, size, etag, mtime);
-        if let Some(s) = self.inner.sources.lock().get_mut(src) {
-            let mut idx = SourceIndex {
-                files: s.index.files.clone(),
-                by_path: s.index.by_path.clone(),
-                dirs: s.index.dirs.clone(),
-                sizes: s.index.sizes.clone(),
-            };
-            if let Some(remote) = idx.by_path.get(path).cloned() {
-                if let Some(r) = idx.files.get_mut(&remote) {
-                    r.cached = true;
-                    r.cached_size = size;
-                    r.cached_etag = etag.map(String::from);
-                    r.cached_mtime = mtime;
-                }
-            }
-            s.index = Arc::new(idx);
-        }
+        let _ = src;
+        self.inner
+            .overlay
+            .lock()
+            .insert(path.to_string(), Some((size, etag.map(String::from), mtime)));
         self.inner.dirty.store(true, Ordering::Relaxed);
     }
 
@@ -1222,24 +1231,7 @@ impl NetCache {
             .db
             .lock()
             .set_net_file_cached(path, false, 0, None, None);
-        let Some(src) = self.source_of(path) else {
-            return;
-        };
-        if let Some(s) = self.inner.sources.lock().get_mut(&src) {
-            let mut files = s.index.files.clone();
-            if let Some(remote) = s.index.by_path.get(path) {
-                if let Some(r) = files.get_mut(remote) {
-                    r.cached = false;
-                    r.cached_size = 0;
-                }
-            }
-            s.index = Arc::new(SourceIndex {
-                files,
-                by_path: s.index.by_path.clone(),
-                dirs: s.index.dirs.clone(),
-                sizes: s.index.sizes.clone(),
-            });
-        }
+        self.inner.overlay.lock().insert(path.to_string(), None);
         self.inner
             .sets
             .lock()
@@ -1430,7 +1422,7 @@ impl NetCache {
             let idx = self.index_of(source_id);
             let missing = idx
                 .as_ref()
-                .map(|i| !Self::all_present(i, &self.known_set(i, &t)))
+                .map(|i| !self.all_present(i, &self.known_set(i, &t)))
                 .unwrap_or(false);
             if missing {
                 self.enqueue(source_id, &t, Priority::Offline, None);

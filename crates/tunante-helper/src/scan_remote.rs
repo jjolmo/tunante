@@ -178,8 +178,10 @@ impl<'a> Batch<'a> {
         self.rows += 1;
     }
 
+    /// Short transactions only: the UI's own connection writes too (the
+    /// session, settings), and SQLite makes it sleep while one is open.
     fn maybe_commit(&mut self) {
-        if self.open && (self.rows >= 200 || self.started.elapsed() > Duration::from_millis(250)) {
+        if self.open && (self.rows >= 100 || self.started.elapsed() > Duration::from_millis(50)) {
             self.commit();
         }
     }
@@ -468,6 +470,8 @@ fn list_tree(
         cache.set_indexing(source_id, done, total);
         on_progress(done, total);
 
+        // Never hold the write lock across the network.
+        batch.commit();
         let entries = match fs.list(&job.remote) {
             Ok(e) => e,
             Err(e) => {
