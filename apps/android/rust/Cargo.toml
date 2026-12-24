@@ -18,7 +18,9 @@ crate-type = ["cdylib"]
 # The library database and the play queue. No Tauri, no GUI — that is the whole
 # point of the crate, and it is why the Android app gets it for free.
 tunante-core = { path = "../../../crates/tunante-core", default-features = false }
-tunante-helper = { path = "../../../crates/tunante-helper" }
+tunante-helper = { path = "../../../crates/tunante-helper", features = ["net"] }
+# Network folders, without the keyring feature: Kotlin keeps the secrets.
+tunante-net = { path = "../../../crates/tunante-net" }
 tunante-art = { path = "../../../crates/tunante-art" }
 jni = "0.21"
 # Hands cpal the JavaVM and the Context. Without it, cpal's device enumeration

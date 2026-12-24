@@ -39,6 +39,8 @@ static ENGINE: Mutex<Option<Player>> = Mutex::new(None);
 /// Separate from `ENGINE` on purpose: a scan holds this for as long as it runs,
 /// and holding the player's lock for a minute would freeze playback with it.
 static DB: Mutex<Option<Database>> = Mutex::new(None);
+/// The network-folder cache, started with the database.
+static NET: Mutex<Option<tunante_net::cache::NetCache>> = Mutex::new(None);
 /// Where `DB` was opened from. The scanner opens its *own* connection here
 /// (SQLite is in WAL mode, so a second writer is fine) instead of holding the
 /// global lock for the length of a scan — see `nativeScan`.
@@ -154,8 +156,11 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeInit(
     tunante_helper::set_decoder_path(&decoder);
 
     match Player::new() {
-        Ok(player) => {
+        Ok(mut player) => {
             log::info!("audio device open, decoder at {}", decoder.display());
+            if let Some(net) = NET.lock().unwrap().as_ref() {
+                player.set_net(net.clone());
+            }
             *ENGINE.lock().unwrap() = Some(player);
             1
         }
@@ -186,6 +191,23 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeOpenDb<'a>(
                 Ok(db) => {
                     let tracks = db.get_all_tracks().map(|t| t.len()).unwrap_or(0);
                     *DB.lock().unwrap() = Some(db);
+                    // The mirror lives in filesDir next to the database (its
+                    // paths are database keys; cacheDir can be wiped).
+                    let root = Path::new(&d).join("net");
+                    tunante_core::netroot::set_net_root(root.clone());
+                    tunante_net::secrets::set_dir(Path::new(&d));
+                    if NET.lock().unwrap().is_none() {
+                        match tunante_net::cache::NetCache::start(&path, root) {
+                            Ok(c) => {
+                                c.set_cap_bytes(2 * 1024 * 1024 * 1024);
+                                if let Some(p) = ENGINE.lock().unwrap().as_mut() {
+                                    p.set_net(c.clone());
+                                }
+                                *NET.lock().unwrap() = Some(c);
+                            }
+                            Err(e) => log::warn!("network folders unavailable: {e}"),
+                        }
+                    }
                     log::info!("db at {} ({tracks} tracks)", path.display());
                     serde_json::json!({ "ok": true, "path": path.display().to_string(),
                                         "tracks": tracks })
@@ -228,12 +250,17 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeScan<'a>(
         // An empty root means "everything the library is built from", which is
         // what a Rescan button wants. Hardcoding one folder was only ever a
         // stopgap: where the music is, is the user's answer.
+        // Mirror roots are never scanned locally: their copies come and go
+        // with the cache, and the remote indexer owns their rows.
         let roots: Vec<String> = if asked.is_empty() {
             db.get_monitored_folders()
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .map(|f| f.path)
+                .filter(|p| !tunante_core::netroot::is_in_mirror_str(p))
                 .collect()
+        } else if tunante_core::netroot::is_in_mirror_str(&asked) {
+            Vec::new()
         } else {
             vec![asked]
         };
@@ -727,6 +754,10 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeSetRoot<'a>(
         let guard = DB.lock().unwrap();
         let db = guard.as_ref().ok_or("nativeSetRoot before nativeOpenDb")?;
 
+        if tunante_core::netroot::is_in_mirror_str(&path) {
+            // Network folders are added and removed as sources, never as roots.
+            return Err("network folders are managed in their own section".into());
+        }
         if add != 0 {
             if !Path::new(&path).is_dir() {
                 return Err(format!("not a folder: {path}"));

@@ -21,6 +21,31 @@ use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player as RodioPlayer, Source};
 use tunante_core::db::models::Track;
 use tunante_core::{PlayClock, PlayQueue, RepeatMode, SleepTimer};
 use tunante_helper::PipeSource;
+use tunante_net::cache::{Lease, NetCache, Prepared, TicketStatus};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dir {
+    Next,
+    Prev,
+}
+
+/// A remote track being downloaded (`id: Some`) or, when nothing playable
+/// was found, a dormant placeholder that keeps the asked track and position
+/// until Play retries. See docs/network-folder-plan.md §2.7.
+struct Ticket {
+    id: Option<u64>,
+    track: Track,
+    autoplay: bool,
+    start_ms: u64,
+    dir: Dir,
+}
+
+struct SkipRun {
+    count: usize,
+    snapshot: PlayQueue,
+    origin: Track,
+    origin_ms: u64,
+}
 
 pub struct Player {
     _device: MixerDeviceSink,
@@ -42,6 +67,16 @@ pub struct Player {
     /// A user-facing intention, not an audio concern: "stop in twenty minutes"
     /// survives skipping tracks, pausing and resuming.
     sleep: SleepTimer,
+    net: Option<NetCache>,
+    ticket: Option<Ticket>,
+    /// The loaded track's file set, protected while it is loaded.
+    lease: Option<Lease>,
+    /// What is actually loaded: `queue.current()` is not it for a track
+    /// played from the user queue.
+    loaded: Option<Track>,
+    skip: Option<SkipRun>,
+    /// Set when a ticket opens: the service must be running to resolve it.
+    pub wants_service: bool,
 }
 
 impl Player {
@@ -61,7 +96,114 @@ impl Player {
             loops: 2,
             fade_ms: 8_000,
             sleep: SleepTimer::new(),
+            net: None,
+            ticket: None,
+            lease: None,
+            loaded: None,
+            skip: None,
+            wants_service: false,
         })
+    }
+
+    pub fn set_net(&mut self, net: NetCache) {
+        self.net = Some(net);
+    }
+
+    fn update_window(&self) {
+        let Some(net) = &self.net else { return };
+        // This player never adopts a new context, so prediction continues
+        // with the current one past a queued track outside it.
+        let (up, _) = self.queue.upcoming(3, false);
+        let paths: Vec<String> = up.into_iter().map(|t| t.path).collect();
+        net.set_window(&paths);
+    }
+
+    fn drop_ticket(&mut self) {
+        if let Some(t) = self.ticket.take() {
+            if let (Some(id), Some(net)) = (t.id, &self.net) {
+                net.drop_ticket(id);
+            }
+        }
+    }
+
+    /// The network gate in front of `open`.
+    fn start_with(&mut self, track: &Track, autoplay: bool, start_ms: u64, dir: Dir) -> Result<(), String> {
+        self.drop_ticket();
+        let prepared = match &self.net {
+            Some(n) => n.prepare(&track.path),
+            None => Prepared::Local,
+        };
+        match prepared {
+            Prepared::Local => self.open(track, autoplay, start_ms, None),
+            Prepared::Ready(lease) => self.open(track, autoplay, start_ms, Some(lease)),
+            Prepared::Pending(id) => {
+                self.player.stop();
+                self.has_source = false;
+                self.clock.stop();
+                self.duration_ms = 0;
+                self.lease = None;
+                self.loaded = Some(track.clone());
+                self.ticket = Some(Ticket { id: Some(id), track: track.clone(), autoplay, start_ms, dir });
+                self.wants_service = true;
+                self.update_window();
+                Ok(())
+            }
+            Prepared::Unavailable(_) => self.skip_unavailable(track, autoplay, start_ms, dir),
+        }
+    }
+
+    fn skip_unavailable(&mut self, track: &Track, autoplay: bool, start_ms: u64, dir: Dir) -> Result<(), String> {
+        if self.skip.is_none() {
+            self.skip = Some(SkipRun { count: 0, snapshot: self.queue.clone(), origin: track.clone(), origin_ms: start_ms });
+        }
+        let limit = self.queue.tracks().len() + self.queue.get_user_queue().len() + 1;
+        let run = self.skip.as_mut().expect("set");
+        run.count += 1;
+        let next = if run.count > limit {
+            None
+        } else if dir == Dir::Prev {
+            self.queue.prev()
+        } else {
+            self.queue.next()
+        };
+        match next {
+            Some(t) => self.start_with(&t, autoplay, 0, dir),
+            None => {
+                let run = self.skip.take().expect("set");
+                self.player.stop();
+                self.has_source = false;
+                self.clock.stop();
+                self.duration_ms = 0;
+                self.lease = None;
+                self.queue = run.snapshot;
+                self.loaded = Some(run.origin.clone());
+                self.ticket = Some(Ticket { id: None, track: run.origin, autoplay: false, start_ms: run.origin_ms, dir });
+                Ok(())
+            }
+        }
+    }
+
+    /// Resolve an open ticket; true when something changed.
+    fn poll_ticket(&mut self) -> bool {
+        let Some(t) = &self.ticket else { return false };
+        let (Some(id), Some(net)) = (t.id, &self.net) else { return false };
+        match net.poll_ticket(id) {
+            TicketStatus::Pending { .. } => false,
+            TicketStatus::Ready(lease) => {
+                let t = self.ticket.take().expect("checked");
+                let _ = self.open(&t.track, t.autoplay, t.start_ms, Some(lease));
+                true
+            }
+            TicketStatus::Failed(_) => {
+                let t = self.ticket.take().expect("checked");
+                let _ = self.skip_unavailable(&t.track, t.autoplay, t.start_ms, t.dir);
+                true
+            }
+        }
+    }
+
+    pub fn loading(&self) -> bool {
+        self.ticket.as_ref().map(|t| t.id.is_some()).unwrap_or(false)
     }
 
     /// The playlist and where we are in it, read-only — for the «Lista» panel.
@@ -89,6 +231,11 @@ impl Player {
     /// already appended and the mixer can pull a buffer in between — which is
     /// an audible blip on an app that promised not to make a sound on resume.
     fn start(&mut self, track: &Track, autoplay: bool) -> Result<(), String> {
+        self.start_with(track, autoplay, 0, Dir::Next)
+    }
+
+    fn open(&mut self, track: &Track, autoplay: bool, start_ms: u64, lease: Option<Lease>) -> Result<(), String> {
+        self.skip = None;
         // Dropping the old source kills its decoder, which is what returns the
         // console RAM. Done before spawning the next one so the two never hold
         // their emulated machines at the same time.
@@ -129,10 +276,32 @@ impl Player {
         }
         self.appended_at = Instant::now();
         self.has_source = true;
+        self.lease = lease;
+        self.loaded = Some(track.clone());
+        if start_ms > 0 {
+            let pos = Duration::from_millis(start_ms.min(self.duration_ms.max(start_ms)));
+            if self.player.try_seek(pos).is_ok() {
+                if autoplay {
+                    self.clock.seek(pos);
+                } else {
+                    self.clock.load_paused(pos);
+                }
+            }
+        }
+        self.update_window();
         Ok(())
     }
 
     pub fn toggle_play(&mut self) {
+        if let Some(t) = &mut self.ticket {
+            if t.id.is_some() {
+                t.autoplay = !t.autoplay;
+            } else {
+                let t = self.ticket.take().expect("checked");
+                let _ = self.start_with(&t.track, true, t.start_ms, t.dir);
+            }
+            return;
+        }
         if self.player.is_paused() {
             self.resume();
         } else {
@@ -141,6 +310,10 @@ impl Player {
     }
 
     pub fn pause(&mut self) {
+        if let Some(t) = &mut self.ticket {
+            t.autoplay = false;
+            return;
+        }
         if !self.player.is_paused() {
             self.clock.pause();
             self.player.pause();
@@ -148,6 +321,15 @@ impl Player {
     }
 
     pub fn resume(&mut self) {
+        if let Some(t) = &mut self.ticket {
+            if t.id.is_some() {
+                t.autoplay = true;
+            } else {
+                let t = self.ticket.take().expect("checked");
+                let _ = self.start_with(&t.track, true, t.start_ms, t.dir);
+            }
+            return;
+        }
         if self.player.is_paused() {
             self.clock.resume();
             self.player.play();
@@ -155,6 +337,9 @@ impl Player {
     }
 
     pub fn is_playing(&self) -> bool {
+        if let Some(t) = &self.ticket {
+            return t.id.is_some() && t.autoplay;
+        }
         self.has_source && !self.player.is_paused()
     }
 
@@ -170,12 +355,16 @@ impl Player {
 
     pub fn prev(&mut self) -> bool {
         match self.queue.prev() {
-            Some(track) => self.start(&track, true).is_ok(),
+            Some(track) => self.start_with(&track, true, 0, Dir::Prev).is_ok(),
             None => false,
         }
     }
 
     pub fn stop(&mut self) {
+        self.drop_ticket();
+        self.skip = None;
+        self.lease = None;
+        self.loaded = None;
         self.player.stop();
         self.has_source = false;
         self.clock.stop();
@@ -190,6 +379,10 @@ impl Player {
     /// Clamped, and only moved when the seek was accepted: a clock that says
     /// 4:10 of a 3:20 track is worse than one that did not move.
     pub fn seek(&mut self, ms: u64) {
+        if let Some(t) = &mut self.ticket {
+            t.start_ms = ms;
+            return;
+        }
         let pos = Duration::from_millis(ms.min(self.duration_ms.max(1)));
         if self.player.try_seek(pos).is_ok() {
             self.clock.seek(pos);
@@ -319,6 +512,9 @@ impl Player {
 
     /// The track the session should come back to.
     pub fn current_path(&self) -> Option<String> {
+        if let Some(t) = &self.ticket {
+            return Some(t.track.path.clone());
+        }
         self.queue.current().map(|t| t.path.clone())
     }
 
@@ -341,15 +537,15 @@ impl Player {
             .play_index(index)
             .cloned()
             .ok_or_else(|| format!("no track at {index}"))?;
-        self.start(&track, false)?;
-        if position_ms > 0 {
-            self.player.try_seek(Duration::from_millis(position_ms)).ok();
-            self.clock.load_paused(Duration::from_millis(position_ms));
-        }
-        Ok(())
+        // The position travels with the start, so a remote track that is
+        // still downloading (or offline) keeps it in its ticket.
+        self.start_with(&track, false, position_ms, Dir::Next)
     }
 
     pub fn position_ms(&self) -> u64 {
+        if let Some(t) = &self.ticket {
+            return t.start_ms;
+        }
         self.clock.position_ms()
     }
 
@@ -358,6 +554,10 @@ impl Player {
     /// Returns true if the track changed, so the caller knows to refresh the
     /// notification and the media session rather than doing it every tick.
     pub fn tick(&mut self) -> bool {
+        // Before the early return below: a ticket has no source yet.
+        if self.ticket.is_some() {
+            return self.poll_ticket();
+        }
         if !self.has_source || self.player.is_paused() {
             return false;
         }
@@ -391,11 +591,14 @@ impl Player {
                 "artist": t.artist, "album": t.album, "path": t.path,
             })
         }
-        let current = self.queue.current();
+        let current = self.loaded.as_ref().or_else(|| self.queue.current());
         serde_json::json!({
             "ok": true,
             "playing": self.is_playing(),
-            "hasSource": self.has_source,
+            // A ticket counts as a source: without it Compose would show
+            // "No suena nada" for every download.
+            "hasSource": self.has_source || self.ticket.is_some(),
+            "loading": self.loading(),
             "positionMs": self.position_ms(),
             "durationMs": self.duration_ms,
             "index": self.queue.current_index(),
