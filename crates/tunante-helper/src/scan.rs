@@ -104,14 +104,7 @@ pub fn scan_folder_cancellable(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(&ScanProgress),
 ) -> Result<usize, String> {
-    let all: Vec<PathBuf> = WalkDir::new(root)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .map(|e| e.into_path())
-        .filter(|p| vgm_path::is_audio_file(p))
-        .collect();
+    let all = audio_files_under(root);
 
     // Incremental: a file whose size, mtime and probe options match what the
     // last scan stamped is not probed again. New and changed files are; so is
@@ -176,15 +169,7 @@ pub fn add_files(
     let mut files: Vec<PathBuf> = Vec::new();
     for p in paths {
         if p.is_dir() {
-            files.extend(
-                WalkDir::new(p)
-                    .follow_links(false)
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                    .filter(|e| e.file_type().is_file())
-                    .map(|e| e.into_path())
-                    .filter(|f| vgm_path::is_audio_file(f)),
-            );
+            files.extend(audio_files_under(p));
         } else if vgm_path::is_audio_file(p) {
             files.push(p.clone());
         }
@@ -200,6 +185,25 @@ pub fn add_files(
     };
     static NEVER: AtomicBool = AtomicBool::new(false);
     probe_into(db, files, &Default::default(), opts, &NEVER, progress, on_progress)
+}
+
+/// Every audio file under `root`, by extension.
+///
+/// A directory the walk cannot read is logged, not skipped in silence: on
+/// macOS a folder the app has no privacy permission for fails exactly here,
+/// and the only symptom used to be a library that never saw its new files.
+fn audio_files_under(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in WalkDir::new(root).follow_links(false) {
+        match entry {
+            Ok(e) if e.file_type().is_file() && vgm_path::is_audio_file(e.path()) => {
+                files.push(e.into_path())
+            }
+            Ok(_) => {}
+            Err(e) => log::warn!("scan: {e}"),
+        }
+    }
+    files
 }
 
 /// Probe `files` on a pool of helper processes and insert what comes back,
