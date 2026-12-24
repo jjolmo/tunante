@@ -33,6 +33,10 @@ pub const EMPTY_ROOT: &str = "remote folder lists nothing";
 
 /// Plain files above this get a sparse probe copy instead of a download.
 const SPARSE_MIN: u64 = 4 * 1024 * 1024;
+/// A vgmstream container's header lives at the front (and a few formats keep
+/// tables at the end): this much of each is what its probe reads.
+const VGM_HEAD: u64 = 2 * 1024 * 1024;
+const VGM_TAIL: u64 = 512 * 1024;
 const HEAD: u64 = 512 * 1024;
 const TAIL: u64 = 256 * 1024;
 /// Ceiling for a head extended to a huge ID3v2 tag or FLAC picture block.
@@ -721,11 +725,22 @@ fn remove_empty_dirs(dir: &Path) {
 
 // ------------------------------------------------------------------ tier 2
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sparse {
+    /// Download the file set and probe it.
+    No,
+    /// A big plain file: head (tags) + tail, keeps its stub on failure.
+    Plain,
+    /// A big stand-alone vgmstream container: head + tail; on failure the
+    /// whole file is fetched right away, since these formats have no stub.
+    Vgm,
+}
+
 struct ProbeJob {
     row: NetFileRow,
     stamp: (i64, i64, i64),
     key: String,
-    sparse: bool,
+    sparse: Sparse,
 }
 
 enum Outcome {
@@ -737,6 +752,21 @@ enum Outcome {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The probe pass's listing, as the companion rules see it.
+struct ByDir<'a, 'b>(&'a HashMap<String, HashMap<String, &'b NetFileRow>>);
+
+impl companions::Listing for ByDir<'_, '_> {
+    fn exists(&self, rel: &str) -> bool {
+        self.0.get(parent(rel)).is_some_and(|d| d.contains_key(name_of(rel)))
+    }
+    fn files_in(&self, dir: &str) -> Vec<String> {
+        self.0.get(dir).map(|d| d.keys().cloned().collect()).unwrap_or_default()
+    }
+    fn dir_total_size(&self, dir: &str) -> u64 {
+        self.0.get(dir).map(|d| d.values().map(|r| r.size.max(0) as u64).sum()).unwrap_or(0)
+    }
+}
+
 fn probe_pass(
     db: &Database,
     cache: &NetCache,
@@ -760,6 +790,7 @@ fn probe_pass(
         }
     }
     let was_cached: HashMap<String, bool> = rows.iter().map(|r| (r.path.clone(), r.cached)).collect();
+    let listing = ByDir(&by_dir);
 
     let mut jobs: Vec<ProbeJob> = Vec::new();
     let (mut n_blocked, mut n_stamped, mut n_failed_before) = (0usize, 0usize, 0usize);
@@ -784,9 +815,18 @@ fn probe_pass(
             n_failed_before += 1;
             continue;
         }
-        let sparse = companions::family(remote) == Family::Plain
-            && r.size as u64 > SPARSE_MIN
-            && !r.cached;
+        let big = r.size as u64 > SPARSE_MIN && !r.cached;
+        let sparse = match companions::family(remote) {
+            Family::Plain if big => Sparse::Plain,
+            // Only when nothing else is needed beside it: two-file formats,
+            // TXTH/TXTM and key files are fetched whole with their set.
+            Family::Vgmstream | Family::Other
+                if big && companions::rule_companions(remote, &listing).is_empty() =>
+            {
+                Sparse::Vgm
+            }
+            _ => Sparse::No,
+        };
         jobs.push(ProbeJob { row: r.clone(), stamp, key, sparse });
     }
     // Formats that may hold subsongs have no stub: they go first.
@@ -824,10 +864,13 @@ fn probe_pass(
                     return;
                 }
                 let Some(job) = queue.lock().ok().and_then(|mut q| q.pop_front()) else { return };
-                let outcome = if job.sparse {
-                    sparse_probe(fs, &job.row, probe_root, opts, cancel)
-                } else {
-                    full_probe(cache, &job.row, opts, cancel, was_cached)
+                let outcome = match job.sparse {
+                    Sparse::No => full_probe(cache, &job.row, opts, cancel, was_cached),
+                    Sparse::Plain => sparse_probe(fs, &job.row, probe_root, opts, cancel, None),
+                    Sparse::Vgm => match sparse_probe(fs, &job.row, probe_root, opts, cancel, Some((VGM_HEAD, VGM_TAIL))) {
+                        Outcome::NeedsFull => full_probe(cache, &job.row, opts, cancel, was_cached),
+                        other => other,
+                    },
                 };
                 if tx.send((job, outcome)).is_err() {
                     return;
@@ -1023,7 +1066,16 @@ fn full_probe(
 
 /// §3.2: a big plain file probed from a sparse copy holding its head and
 /// tail, at its real size, under its mirror name and parent folder name.
-fn sparse_probe(fs: &dyn RemoteFs, row: &NetFileRow, probe_root: &Path, opts: &ProbeOpts, cancel: &AtomicBool) -> Outcome {
+/// `fixed`: (head, tail) to read as is; `None` sizes the head from the tag
+/// headers (plain files).
+fn sparse_probe(
+    fs: &dyn RemoteFs,
+    row: &NetFileRow,
+    probe_root: &Path,
+    opts: &ProbeOpts,
+    cancel: &AtomicBool,
+    fixed: Option<(u64, u64)>,
+) -> Outcome {
     let remote = row.remote_path.as_deref().unwrap_or_default();
     let mirror = Path::new(&row.path);
     let (Some(name), Some(parent_name)) = (mirror.file_name(), mirror.parent().and_then(|p| p.file_name())) else {
@@ -1046,7 +1098,8 @@ fn sparse_probe(fs: &dyn RemoteFs, row: &NetFileRow, probe_root: &Path, opts: &P
             }
         };
         let mut head: Vec<u8> = Vec::new();
-        let mut want = HEAD.min(size);
+        let (head_len, tail_len) = fixed.unwrap_or((HEAD, TAIL));
+        let mut want = head_len.min(size);
         while (head.len() as u64) < want {
             let start = head.len() as u64;
             if let Err(e) = fs.read(remote, Some(start..want), Some(&expect), &mut head, &mut progress) {
@@ -1055,13 +1108,15 @@ fn sparse_probe(fs: &dyn RemoteFs, row: &NetFileRow, probe_root: &Path, opts: &P
             if head.len() as u64 == start {
                 break;
             }
-            want = want.max(head_needed(&head)).min(size).min(HEAD_MAX);
+            if fixed.is_none() {
+                want = want.max(head_needed(&head)).min(size).min(HEAD_MAX);
+            }
         }
         let Ok(mut file) = File::create(&copy) else { return Outcome::NeedsFull };
         if !mark_sparse(&file) || file.set_len(size).is_err() || file.write_all(&head).is_err() {
             return Outcome::NeedsFull;
         }
-        let tail_start = size.saturating_sub(TAIL).max(head.len() as u64);
+        let tail_start = size.saturating_sub(tail_len).max(head.len() as u64);
         if tail_start < size {
             if file.seek(SeekFrom::Start(tail_start)).is_err() {
                 return Outcome::NeedsFull;

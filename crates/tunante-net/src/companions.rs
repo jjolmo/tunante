@@ -142,6 +142,17 @@ pub fn static_companions(track: &str, listing: &dyn Listing) -> Companions {
     }
 }
 
+/// The files a vgmstream container needs beside it by rule, whatever the
+/// folder's size: same-stem siblings, TXTH, key files, stereo partners…
+/// Empty means the container stands alone, so its header can be probed
+/// from a partial (sparse) copy without fetching anything else.
+pub fn rule_companions(track: &str, listing: &dyn Listing) -> Vec<String> {
+    let (dir, name) = split(track);
+    let mut out = Set::new(track);
+    vgmstream_rules(dir, name, listing, &mut out);
+    out.files
+}
+
 /// vgmstream's companions by rule, for a folder too big to fetch whole.
 fn vgmstream_rules(dir: &str, name: &str, listing: &dyn Listing, out: &mut Set) {
     let names = listing.files_in(dir);
