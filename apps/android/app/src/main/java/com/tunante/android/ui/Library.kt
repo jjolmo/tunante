@@ -142,7 +142,7 @@ fun SearchBox(query: String, hint: String = tr("Buscar…"), onQuery: (String) -
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-fun FolderRow(folder: Folder, onClick: () -> Unit, onLongClick: () -> Unit = {}) {
+fun FolderRow(folder: Folder, onClick: () -> Unit, onLongClick: () -> Unit = {}, cache: String = "") {
     Row(
         Modifier
             .fillMaxWidth()
@@ -166,11 +166,12 @@ fun FolderRow(folder: Folder, onClick: () -> Unit, onLongClick: () -> Unit = {})
         Column(Modifier.weight(1f)) {
             Label(folder.name, T.textPrimary, T.fontBody, maxLines = 1)
         }
+        val word = cacheWord(cache) ?: if (folder.pinned) tr("guardado") to T.accentHover else null
         if (folder.state.isNotEmpty()) {
             StateChip(folder.state, folder.stateKind)
             Spacer(Modifier.width(8.dp))
-        } else if (folder.pinned) {
-            Label(tr("guardado"), T.accentHover, T.fontSmall)
+        } else if (word != null) {
+            Label(word.first, word.second, T.fontSmall, maxLines = 1)
             Spacer(Modifier.width(8.dp))
         }
         Label(pistas(folder.count), T.textMuted, T.fontSmall)

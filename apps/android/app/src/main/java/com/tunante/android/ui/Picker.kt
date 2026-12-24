@@ -55,6 +55,8 @@ fun FolderPicker(
     onToggleRoot: (String, Boolean) -> Unit,
     onDone: () -> Unit,
     onSkip: () -> Unit,
+    /** First run only: a network folder instead of (or before) a local one. */
+    onNetwork: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().background(T.bgPrimary)) {
         Row(
@@ -139,6 +141,16 @@ fun FolderPicker(
 
         // The first run can be left for later: an empty library is a place to
         // start. Later, the picker is opened from Ajustes and closes with back.
+        if (firstRun && onNetwork != null) {
+            Rule()
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = T.touchTarget)
+                    .clickable(onClick = onNetwork),
+                contentAlignment = Alignment.Center,
+            ) { Label(tr("Carpeta de red…"), T.accent, T.fontBody) }
+        }
         if (firstRun) {
             Rule()
             Box(

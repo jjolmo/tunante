@@ -273,6 +273,15 @@ public final class NativeBridge {
     /** {ok, status:{path: local|remote|queued|downloading|cached|pinned|unavailable}}. */
     public static native String nativeNetFileStatus(String pathsJson);
 
+    /** {ok, status:{dir: pinned|cached|downloading|partial|unavailable|""}}. */
+    public static native String nativeNetFolderStatus(String dirsJson);
+
+    /** The source of a mirror path: {ok, id, name, state, stateKind, retryIn}; id "" if local. */
+    public static native String nativeNetSourceOf(String path);
+
+    /** "Precargar las siguientes": 0–10 upcoming tracks. */
+    public static native void nativeNetSetPrefetch(int n);
+
     /** Backoff, periodic refresh (0 = only at start), and events: {ok, dirty, events}. */
     public static native String nativeNetTick(int refreshMin);
 

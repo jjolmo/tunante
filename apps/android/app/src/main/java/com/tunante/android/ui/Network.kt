@@ -71,13 +71,34 @@ data class NetForm(
     val allowPlainHttp: Boolean = false,
     val hostKey: String = "",
     val tlsPin: String = "",
+    /** SFTP: "password" or "key". No SSH agent on Android. */
+    val auth: String = "password",
+    val keyPath: String = "",
+    val passphrase: String = "",
 ) {
+    private val usesKey get() = kind == "sftp" && auth == "key"
+
+    /** What goes to the Keystore: the password, or the key's passphrase. */
+    val secret: String get() = if (usesKey) passphrase else password
+
+    fun withSecret(s: String): NetForm = if (usesKey) copy(passphrase = s) else copy(password = s)
+
+    /** Same server, user and credentials kind: an edit of only these needs no new test. */
+    fun sameConnection(o: NetForm): Boolean =
+        kind == o.kind && url == o.url && username == o.username && auth == o.auth &&
+            keyPath == o.keyPath && hostKey == o.hostKey && tlsPin == o.tlsPin &&
+            allowPlainHttp == o.allowPlainHttp && secret.isEmpty()
+
     fun json(): String = JSONObject()
         .put("kind", kind).put("name", name).put("url", url).put("username", username)
-        .put("password", password).put("auth", "password")
+        .put("password", password).put("auth", if (usesKey) "key" else "password")
+        .put("keyPath", if (usesKey) keyPath else "").put("passphrase", if (usesKey) passphrase else "")
         .put("allowPlainHttp", allowPlainHttp).put("hostKey", hostKey).put("tlsPin", tlsPin)
         .toString()
 }
+
+/** The source a remote folder belongs to, for the offline banner. */
+data class NetHere(val id: String, val name: String, val state: String, val stateKind: String, val retryIn: Int)
 
 data class NetTest(
     val ok: Boolean,
@@ -112,9 +133,100 @@ class NetModel(private val ctx: Context) {
     var notice by mutableStateOf("")
         private set
     var formOpen by mutableStateOf(false)
+        private set
+    /** The source being edited; "" adds a new one. */
+    var editId by mutableStateOf("")
+        private set
+    var prefetch by mutableStateOf(prefs.getInt(Net.KEY_PREFETCH, 3))
+        private set
+
+    /** Cache state of the remote tracks and folders on screen (see nativeNetFileStatus). */
+    var status by mutableStateOf(emptyMap<String, String>())
+        private set
+    /** The source of the remote folder on screen, or null. */
+    var here by mutableStateOf<NetHere?>(null)
+        private set
+    private var watchedTracks = emptyList<String>()
+    private var watchedDirs = emptyList<String>()
+    private var watchedHere = ""
+    private val statusBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** Set by the activity: re-read whatever the library is showing. */
     var onLibraryChanged: () -> Unit = {}
+
+    fun openAdd() { editId = ""; formOpen = true }
+    fun openEdit(id: String) { editId = id; formOpen = true }
+    fun closeForm() { formOpen = false }
+
+    /** The add form, or the edit form of [editId] with its secret left empty. */
+    fun formFor(id: String): NetForm {
+        if (id.isEmpty()) return NetForm()
+        val f = JSONObject(NativeBridge.nativeNetSourceForm(id))
+        if (!f.optBoolean("ok")) return NetForm()
+        return NetForm(
+            kind = f.optString("kind"), name = f.optString("name"), url = f.optString("url"),
+            username = f.optString("username"), remember = SecretStore.has(ctx, id),
+            allowPlainHttp = f.optBoolean("allowPlainHttp"), hostKey = f.optString("hostKey"),
+            tlsPin = f.optString("tlsPin"), auth = if (f.optString("auth") == "key") "key" else "password",
+            keyPath = f.optString("keyPath"),
+        )
+    }
+
+    /** For a test while editing with the secret left empty: the stored one. */
+    fun storedSecret(id: String): String = if (id.isEmpty()) "" else SecretStore.get(ctx, id) ?: ""
+
+    /** What the library shows now; remote rows get their cache state. Main thread. */
+    fun watch(dir: String, dirs: List<String>, tracks: List<String>, netRoot: String) {
+        val remote = { p: String -> netRoot.isNotEmpty() && p.startsWith(netRoot) }
+        watchedHere = if (remote(dir)) dir else ""
+        watchedDirs = dirs.filter(remote)
+        watchedTracks = tracks.filter(remote)
+        if (watchedHere.isEmpty()) here = null
+        if (watchedDirs.isEmpty() && watchedTracks.isEmpty()) status = emptyMap() else refreshStatus()
+        refreshHere()
+    }
+
+    private fun refreshHere() {
+        if (watchedHere.isEmpty()) return
+        val o = JSONObject(NativeBridge.nativeNetSourceOf(watchedHere))
+        here = if (o.optString("id").isEmpty()) null else NetHere(
+            o.optString("id"), o.optString("name"), o.optString("state"),
+            o.optString("stateKind"), o.optInt("retryIn", -1),
+        )
+    }
+
+    private fun refreshStatus() {
+        if (!statusBusy.compareAndSet(false, true)) return
+        val dirs = watchedDirs
+        val tracks = watchedTracks
+        thread(name = "net-status") {
+            try {
+                val out = HashMap<String, String>()
+                for (call in listOf(
+                    { NativeBridge.nativeNetFolderStatus(org.json.JSONArray(dirs).toString()) },
+                    { NativeBridge.nativeNetFileStatus(org.json.JSONArray(tracks).toString()) },
+                )) {
+                    val m = JSONObject(call()).optJSONObject("status") ?: continue
+                    for (k in m.keys()) out[k] = m.optString(k)
+                }
+                main.post { status = out }
+            } finally {
+                statusBusy.set(false)
+            }
+        }
+    }
+
+    fun retry(id: String) {
+        NativeBridge.nativeNetRefresh(id)
+        refreshHere()
+        reload()
+    }
+
+    fun cyclePrefetch() {
+        prefetch = if (prefetch >= 10) 0 else prefetch + 1
+        prefs.edit().putInt(Net.KEY_PREFETCH, prefetch).apply()
+        NativeBridge.nativeNetSetPrefetch(prefetch)
+    }
 
     fun reload() {
         val s = JSONObject(NativeBridge.nativeNetSources())
@@ -144,8 +256,12 @@ class NetModel(private val ctx: Context) {
                 notice = if (name.isEmpty()) e.optString("message") else "$name: ${e.optString("message")}"
             }
         }
-        if (t.optBoolean("dirty")) reload()
+        val dirty = t.optBoolean("dirty")
+        if (dirty) reload()
         if (indexed) onLibraryChanged()
+        else if (dirty && (watchedDirs.isNotEmpty() || watchedTracks.isNotEmpty())) refreshStatus()
+        // Every tick, for the countdown.
+        refreshHere()
     }
 
     fun test(form: NetForm, done: (NetTest) -> Unit) {
@@ -169,7 +285,20 @@ class NetModel(private val ctx: Context) {
         if (!r.optBoolean("ok")) return r.optString("error")
         val id = r.optString("id")
         // Rust holds it in memory only; the Keystore copy is what survives.
-        if (form.remember && form.password.isNotEmpty()) SecretStore.put(ctx, id, form.password)
+        if (form.remember && form.secret.isNotEmpty()) SecretStore.put(ctx, id, form.secret)
+        reload()
+        onLibraryChanged()
+        return null
+    }
+
+    /** Null on success. An empty secret keeps the current one. */
+    fun update(id: String, form: NetForm): String? {
+        val r = JSONObject(NativeBridge.nativeNetUpdate(id, form.json()))
+        if (!r.optBoolean("ok")) return r.optString("error")
+        when {
+            form.secret.isNotEmpty() && form.remember -> SecretStore.put(ctx, id, form.secret)
+            form.secret.isNotEmpty() || !form.remember -> SecretStore.remove(ctx, id)
+        }
         reload()
         onLibraryChanged()
         return null
@@ -254,19 +383,26 @@ fun NetSettings(net: NetModel) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = T.touchTarget)
-                // A tap retries an offline source or re-indexes it now.
-                .clickable { net.refresh(s.id) }
-                .padding(start = T.gap, top = 6.dp, bottom = 6.dp),
+                .heightIn(min = T.touchTarget),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
+            // The name opens the edit form; the chip retries or re-indexes.
+            Column(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = T.touchTarget)
+                    .clickable { net.openEdit(s.id) }
+                    .padding(start = T.gap, top = 6.dp, bottom = 6.dp, end = 8.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
                 Label(s.name, T.textPrimary, T.fontBody, maxLines = 1)
                 Label("${s.kind} · ${s.url.substringAfter("://")}", T.textSecondary, T.fontSmall, maxLines = 1)
                 if (s.held.isNotEmpty()) Label(s.held, T.warningFg, T.fontSmall)
             }
-            Spacer(Modifier.width(8.dp))
-            StateChip(s.state, s.stateKind)
+            Box(
+                Modifier.heightIn(min = T.touchTarget).clickable { net.refresh(s.id) },
+                contentAlignment = Alignment.Center,
+            ) { StateChip(s.state, s.stateKind) }
             // Two taps: the first arms, the second removes (tracks and mirror go too).
             val armed = arming == s.id
             Box(
@@ -286,7 +422,7 @@ fun NetSettings(net: NetModel) {
             Label(net.notice, T.textMuted, T.fontSmall)
         }
     }
-    SettingRow(tr("＋ Añadir carpeta de red"), "", onClick = { net.formOpen = true }, accent = true)
+    SettingRow(tr("＋ Añadir carpeta de red"), "", onClick = net::openAdd, accent = true)
 
     Rule()
     Heading(tr("Caché"))
@@ -309,6 +445,11 @@ fun NetSettings(net: NetModel) {
         )
     }
     SettingRow(tr("Tamaño máximo"), netBytes(capBytes), onClick = net::cycleCap)
+    SettingRow(
+        tr("Precargar las siguientes"),
+        if (net.prefetch == 0) tr("ninguna") else pistas(net.prefetch),
+        onClick = net::cyclePrefetch,
+    )
     SettingRow(
         tr("Con datos móviles"),
         when (net.mobileMode) {
@@ -341,7 +482,10 @@ fun NetSettings(net: NetModel) {
 /** "＋ Añadir carpeta de red": full screen, over everything. */
 @Composable
 fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
-    var form by remember { mutableStateOf(NetForm()) }
+    val editId = net.editId
+    val editing = editId.isNotEmpty()
+    val original = remember(editId) { net.formFor(editId) }
+    var form by remember(editId) { mutableStateOf(original) }
     var testing by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<NetTest?>(null) }
     // Añadir only for the exact form that passed the test.
@@ -351,7 +495,9 @@ fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
     fun runTest(f: NetForm) {
         testing = true
         error = ""
-        net.test(f) { r ->
+        // Editing with the secret left empty: test with the stored one.
+        val probe = if (editing && f.secret.isEmpty()) f.withSecret(net.storedSecret(editId)) else f
+        net.test(probe) { r ->
             testing = false
             result = r
             passed = if (r.ok) f else null
@@ -376,7 +522,10 @@ fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
         ) {
             Label("◂", T.accent, T.fontTitle)
             Spacer(Modifier.width(T.gap))
-            Label(tr("Añadir carpeta de red"), T.textPrimary, T.fontBody, weight = FontWeight.SemiBold)
+            Label(
+                if (editing) tr("Editar carpeta de red") else tr("Añadir carpeta de red"),
+                T.textPrimary, T.fontBody, weight = FontWeight.SemiBold,
+            )
         }
         Rule()
         Column(
@@ -408,7 +557,33 @@ fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
                 keyboard = KeyboardType.Uri,
             ) { form = form.copy(url = it) }
             Field(tr("Usuario"), form.username, "") { form = form.copy(username = it) }
-            Field(tr("Contraseña"), form.password, "", password = true) { form = form.copy(password = it) }
+            // SFTP: password or private key. No SSH agent on Android.
+            if (form.kind == "sftp") {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(T.radius)).background(T.bgSecondary)) {
+                    for ((a, label) in listOf("password" to tr("Contraseña"), "key" to tr("Clave privada"))) {
+                        val on = form.auth == a
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = T.touchTarget)
+                                .background(if (on) T.bgSelected else T.bgSecondary)
+                                .clickable { form = form.copy(auth = a) },
+                            contentAlignment = Alignment.Center,
+                        ) { Label(label, if (on) T.textPrimary else T.textSecondary, T.fontBody) }
+                    }
+                }
+            }
+            val keep = if (editing) tr("vacío: se mantiene la guardada") else ""
+            if (form.kind == "sftp" && form.auth == "key") {
+                Field(tr("Fichero de la clave privada"), form.keyPath, "/storage/emulated/0/…/id_ed25519") {
+                    form = form.copy(keyPath = it)
+                }
+                Field(tr("Frase de paso"), form.passphrase, keep.ifEmpty { tr("si la clave tiene") }, password = true) {
+                    form = form.copy(passphrase = it)
+                }
+            } else {
+                Field(tr("Contraseña"), form.password, keep, password = true) { form = form.copy(password = it) }
+            }
             Toggle(tr("Recordar la contraseña en este teléfono"), form.remember) { form = form.copy(remember = it) }
             if (form.kind == "webdav") {
                 Toggle(tr("Permitir HTTP sin cifrar"), form.allowPlainHttp) { form = form.copy(allowPlainHttp = it) }
@@ -451,8 +626,10 @@ fun NetFormScreen(net: NetModel, onClose: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(T.gap), horizontalArrangement = Arrangement.spacedBy(T.gap)) {
             Box(Modifier.weight(1f)) { Button(tr("Cancelar"), primary = false, onClick = onClose) }
             Box(Modifier.weight(1f)) {
-                Button(tr("Añadir"), enabled = passed != null && passed == form) {
-                    val err = net.add(form)
+                // An edit that leaves the connection alone (name, remember) needs no new test.
+                val ok = (passed != null && passed == form) || (editing && form.sameConnection(original))
+                Button(if (editing) tr("Guardar") else tr("Añadir"), enabled = ok) {
+                    val err = if (editing) net.update(editId, form) else net.add(form)
                     if (err == null) onClose() else error = err
                 }
             }
@@ -536,4 +713,51 @@ private fun Button(text: String, enabled: Boolean = true, primary: Boolean = tru
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Label(text, if (enabled) T.textPrimary else T.textMuted, T.fontBody) }
+}
+
+/** The cache state of a remote row as words and colour; null for nothing to say. */
+fun cacheWord(word: String): Pair<String, Color>? = when (word) {
+    "pinned" -> tr("guardado") to T.accentHover
+    "cached" -> tr("en caché") to T.accentHover
+    "partial" -> tr("en parte") to T.textSecondary
+    "downloading" -> tr("descargando") to T.warningFg
+    "queued" -> tr("en cola") to T.warningFg
+    "unavailable" -> tr("no guardada") to T.textMuted
+    else -> null
+}
+
+/** Inside a remote folder whose source is unreachable (plan §6.6). */
+@Composable
+fun OfflineBanner(h: NetHere, onRetry: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(T.warningBg)
+            .padding(start = T.gap, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Label(
+                if (h.stateKind == "offline") {
+                    tr("{} sin conexión. Solo suena lo guardado en el teléfono; lo demás se salta").replace("{}", h.name)
+                } else {
+                    "${h.name}: ${h.state}"
+                },
+                T.warningFg,
+                T.fontSmall,
+            )
+            if (h.retryIn >= 0) {
+                Label(
+                    tr("Siguiente intento en {}").replace("{}", "${h.retryIn / 60}:${(h.retryIn % 60).toString().padStart(2, '0')}"),
+                    T.warningFg,
+                    T.fontSmall,
+                )
+            }
+        }
+        Box(
+            Modifier.heightIn(min = T.touchTarget).clickable(onClick = onRetry).padding(horizontal = T.gap),
+            contentAlignment = Alignment.Center,
+        ) { Label(tr("Reintentar"), T.warningFg, T.fontBody, weight = FontWeight.SemiBold) }
+    }
+    Rule()
 }

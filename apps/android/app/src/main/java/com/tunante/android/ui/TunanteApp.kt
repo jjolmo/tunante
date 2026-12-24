@@ -182,7 +182,7 @@ fun TunanteApp(
     androidx.activity.compose.BackHandler(
         enabled = adding != null || menuFor != null || pendingRow != null || net.formOpen
     ) {
-        net.formOpen = false
+        net.closeForm()
         pendingRow = null
         menuFor = null
         adding = null
@@ -256,6 +256,7 @@ fun TunanteApp(
                     onEnqueue, onRemoveFromPlaylist, view, revealPath, state, hasAllFiles, onGrantFiles,
                     onQuery, onOpenFolder, onUp, onPlayIndex, { adding = it },
                     { menuFor = it },
+                    net,
                 )
             }
         }
@@ -331,7 +332,7 @@ fun TunanteApp(
         )
     }
 
-    if (net.formOpen) NetFormScreen(net) { net.formOpen = false }
+    if (net.formOpen) NetFormScreen(net) { net.closeForm() }
 
     pendingRow?.let { (key, deep, name) ->
         PlaylistPicker(
@@ -380,6 +381,7 @@ private fun Library(
     onPlayIndex: (Int) -> Unit,
     onAdd: (Track) -> Unit,
     onFolderLongPress: (Folder) -> Unit,
+    net: NetModel,
 ) {
     Column(Modifier.fillMaxSize()) {
         if (!hasAllFiles) {
@@ -426,6 +428,8 @@ private fun Library(
             SearchBox(filter, hint = tr("Filtrar lo que se ve…")) { filter = it }
         }
         Breadcrumb(view, onUp)
+        // Inside a remote folder whose server cannot be reached.
+        net.here?.let { h -> if (h.stateKind == "offline" || h.stateKind == "error") OfflineBanner(h) { net.retry(h.id) } }
 
         val folders = if (tab == Tab.Library) view.folders
         else view.folders.filter { folds(it.name, filter) }
@@ -465,6 +469,7 @@ private fun Library(
                             folder,
                             onClick = { onOpenFolder(folder.path) },
                             onLongClick = { onFolderLongPress(folder) },
+                            cache = net.status[folder.path] ?: "",
                         )
                     }
                     items(tracks) { track ->
@@ -483,6 +488,7 @@ private fun Library(
                                 // itself for a finger, and the row is what you
                                 // press ninety-nine times out of a hundred.
                                 onLongClick = { onAdd(track) },
+                                net = net.status[track.path] ?: "",
                             )
                         }
                     }
@@ -624,7 +630,11 @@ fun TrackRow(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    /** Cache state of a remote track (nativeNetFileStatus word), or "". */
+    net: String = "",
 ) {
+    // Not on the phone and the server unreachable: it would be skipped.
+    val dim = net == "unavailable"
     Row(
         Modifier
             .fillMaxWidth()
@@ -639,7 +649,7 @@ fun TrackRow(
         Column(Modifier.weight(1f)) {
             Label(
                 track.title.ifEmpty { track.path.substringAfterLast('/') },
-                color = T.textPrimary,
+                color = if (dim) T.textMuted else T.textPrimary,
                 size = T.fontBody,
                 maxLines = 1,
             )
@@ -649,6 +659,10 @@ fun TrackRow(
             }
         }
         Spacer(Modifier.width(T.gap))
+        cacheWord(net)?.let { (text, color) ->
+            Label(text, color, T.fontSmall, maxLines = 1)
+            Spacer(Modifier.width(8.dp))
+        }
         Label(mmss(track.durationMs), color = T.textMuted, size = T.fontSmall)
     }
     Rule()

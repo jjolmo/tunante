@@ -20,6 +20,8 @@ object Net {
     const val KEY_CAP_MB = "net_cap_mb"
     const val KEY_REFRESH_MIN = "net_refresh_min"
     const val DEFAULT_CAP_MB = 2048
+    /** "Precargar las siguientes", 0–10. */
+    const val KEY_PREFETCH = "net_prefetch"
 
     private var secretsHanded = false
     private var watching = false
@@ -41,6 +43,7 @@ object Net {
         val app = ctx.applicationContext
         handOverSecrets(app)
         applyCap(app)
+        NativeBridge.nativeNetSetPrefetch(app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_PREFETCH, 3))
         if (!watching) {
             watching = true
             val cm = app.getSystemService(ConnectivityManager::class.java)

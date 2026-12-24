@@ -207,7 +207,7 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetSourceForm
             let f = ops.source_form(db, &id).ok_or("no such source")?;
             Ok(json!({
                 "ok": true, "kind": f.kind, "name": f.name, "url": f.url,
-                "username": f.username, "auth": f.auth, "hostKey": f.host_key,
+                "username": f.username, "auth": f.auth, "keyPath": f.key_path, "hostKey": f.host_key,
                 "tlsPin": f.tls_pin, "allowPlainHttp": f.allow_plain_http,
             })
             .to_string())
@@ -274,6 +274,8 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeSetMetered(
     NO_DOWNLOADS.store(no_downloads != 0, Ordering::Relaxed);
     if let Some(ops) = ops() {
         ops.cache().set_metered(metered != 0);
+        // "nada" also pauses indexing downloads; nativeNetTick stops refreshes.
+        ops.cache().set_background_allowed(no_downloads == 0);
     }
 }
 
@@ -343,6 +345,111 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetFolderPinn
     }
 }
 
+fn status_word(s: FileStatus) -> &'static str {
+    match s {
+        FileStatus::Local => "local",
+        FileStatus::Remote => "remote",
+        FileStatus::Queued => "queued",
+        FileStatus::Downloading(_) => "downloading",
+        FileStatus::Cached => "cached",
+        FileStatus::Pinned => "pinned",
+        FileStatus::Unavailable => "unavailable",
+    }
+}
+
+/// `{ok, status:{dir: word}}` for a JSON array of mirror folders, from the
+/// tracks under each: pinned (all kept offline), cached (all on the phone),
+/// downloading, partial (some), unavailable (none, source unreachable), or "".
+#[no_mangle]
+pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetFolderStatus(
+    mut env: JNIEnv,
+    _class: JClass,
+    dirs: JString,
+) -> jni::sys::jstring {
+    let out = (|| -> Result<String, String> {
+        let dirs: Vec<String> =
+            serde_json::from_str(&jstring_to_string(&mut env, &dirs)?).map_err(|e| e.to_string())?;
+        let ops = ops().ok_or("network folders unavailable")?;
+        let guard = DB.lock().unwrap();
+        let db = guard.as_ref().ok_or("nativeNetFolderStatus before nativeOpenDb")?;
+        let mut map = serde_json::Map::new();
+        for d in dirs {
+            let tracks = db.get_tracks_by_folder(&d).unwrap_or_default();
+            let (mut total, mut on_phone, mut pinned, mut busy, mut gone) = (0, 0, 0, false, 0);
+            for t in &tracks {
+                total += 1;
+                match ops.cache().file_status(&t.path) {
+                    FileStatus::Pinned => {
+                        on_phone += 1;
+                        pinned += 1;
+                    }
+                    FileStatus::Cached | FileStatus::Local => on_phone += 1,
+                    FileStatus::Downloading(_) | FileStatus::Queued => busy = true,
+                    FileStatus::Unavailable => gone += 1,
+                    FileStatus::Remote => {}
+                }
+            }
+            let word = if total == 0 {
+                ""
+            } else if busy {
+                "downloading"
+            } else if pinned == total {
+                "pinned"
+            } else if on_phone == total {
+                "cached"
+            } else if on_phone > 0 {
+                "partial"
+            } else if gone > 0 {
+                "unavailable"
+            } else {
+                ""
+            };
+            map.insert(d, Value::from(word));
+        }
+        Ok(json!({ "ok": true, "status": map }).to_string())
+    })()
+    .unwrap_or_else(fail);
+    reply(&env, out)
+}
+
+/// The source a mirror path belongs to, for the offline banner:
+/// `{ok, id, name, state, stateKind, retryIn}` (retryIn -1: unknown), or
+/// `{ok, id:""}` for a local path.
+#[no_mangle]
+pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetSourceOf(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jni::sys::jstring {
+    let out = (|| -> Result<String, String> {
+        let path = jstring_to_string(&mut env, &path)?;
+        let Some(ops) = ops() else { return Ok(json!({ "ok": true, "id": "" }).to_string()) };
+        let Some(id) = ops.cache().source_of(&path) else {
+            return Ok(json!({ "ok": true, "id": "" }).to_string());
+        };
+        let name = ops.cache().db().net_source(&id).ok().flatten().map(|r| r.name).unwrap_or_default();
+        let (state, kind) = netops::state_words(&ops.cache().state(&id));
+        let retry = ops.cache().retry_in(&id).map(|s| s as i64).unwrap_or(-1);
+        Ok(json!({ "ok": true, "id": id, "name": name, "state": state,
+                   "stateKind": kind_word(kind), "retryIn": retry })
+        .to_string())
+    })()
+    .unwrap_or_else(fail);
+    reply(&env, out)
+}
+
+/// How many upcoming tracks are prefetched (0–10).
+#[no_mangle]
+pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetSetPrefetch(
+    _env: JNIEnv,
+    _class: JClass,
+    n: jint,
+) {
+    if let Some(p) = crate::ENGINE.lock().unwrap().as_mut() {
+        p.set_prefetch(n.clamp(0, 10) as usize);
+    }
+}
+
 /// `{ok, status:{path: word}}` for a JSON array of track paths. Words:
 /// local, remote, queued, downloading, cached, pinned, unavailable.
 #[no_mangle]
@@ -357,16 +464,7 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetFileStatus
         let ops = ops().ok_or("network folders unavailable")?;
         let mut map = serde_json::Map::new();
         for p in paths {
-            let word = match ops.cache().file_status(&p) {
-                FileStatus::Local => "local",
-                FileStatus::Remote => "remote",
-                FileStatus::Queued => "queued",
-                FileStatus::Downloading(_) => "downloading",
-                FileStatus::Cached => "cached",
-                FileStatus::Pinned => "pinned",
-                FileStatus::Unavailable => "unavailable",
-            };
-            map.insert(p, Value::from(word));
+            map.insert(p.clone(), Value::from(status_word(ops.cache().file_status(&p))));
         }
         Ok(json!({ "ok": true, "status": map }).to_string())
     })()
@@ -385,8 +483,13 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeNetTick(
 ) -> jni::sys::jstring {
     let out = match ops() {
         Some(ops) => {
-            let interval = (refresh_min > 0).then(|| Duration::from_secs(refresh_min as u64 * 60));
-            ops.tick(interval);
+            if NO_DOWNLOADS.load(Ordering::Relaxed) {
+                // On mobile data with "nada": reconnect backoff only, no indexing.
+                ops.cache().tick();
+            } else {
+                let interval = (refresh_min > 0).then(|| Duration::from_secs(refresh_min as u64 * 60));
+                ops.tick(interval);
+            }
             let events: Vec<Value> = ops
                 .drain()
                 .into_iter()

@@ -182,6 +182,7 @@ class MainActivity : ComponentActivity() {
                         onToggleRoot = ::toggleRoot,
                         onDone = { picking = false; firstRun = false; scan() },
                         onSkip = { picking = false; firstRun = false },
+                        onNetwork = { picking = false; firstRun = false; net.openAdd() },
                     )
                     return@TunanteTheme
                 }
@@ -611,8 +612,13 @@ class MainActivity : ComponentActivity() {
                 tracks = tracksFrom(s.optJSONArray("tracks")),
                 query = "",
             )
-            runOnUiThread { view = next }
+            runOnUiThread { view = next; watchNet(next) }
         }
+    }
+
+    /** Cache state and offline banner for whatever remote rows are on screen. */
+    private fun watchNet(v: LibraryView) {
+        net.watch(v.here, v.folders.map { it.path }, v.tracks.map { it.path }, netRoot)
     }
 
     /** Show one level of the tree. */
@@ -657,6 +663,7 @@ class MainActivity : ComponentActivity() {
             folders = emptyList(),
             tracks = if (s.optBoolean("ok", false)) tracksFrom(s.optJSONArray("tracks")) else emptyList(),
         )
+        watchNet(view)
     }
 
     /** Out of a search, or one folder up. */

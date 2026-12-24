@@ -77,6 +77,8 @@ pub struct Player {
     skip: Option<SkipRun>,
     /// Set when a ticket opens: the service must be running to resolve it.
     pub wants_service: bool,
+    /// Upcoming tracks the network cache prefetches ("Precargar las siguientes").
+    prefetch: usize,
 }
 
 impl Player {
@@ -102,6 +104,7 @@ impl Player {
             loaded: None,
             skip: None,
             wants_service: false,
+            prefetch: 3,
         })
     }
 
@@ -109,11 +112,16 @@ impl Player {
         self.net = Some(net);
     }
 
+    pub fn set_prefetch(&mut self, n: usize) {
+        self.prefetch = n;
+        self.update_window();
+    }
+
     fn update_window(&self) {
         let Some(net) = &self.net else { return };
         // This player never adopts a new context, so prediction continues
         // with the current one past a queued track outside it.
-        let (up, _) = self.queue.upcoming(3, false);
+        let (up, _) = self.queue.upcoming(self.prefetch, false);
         let paths: Vec<String> = up.into_iter().map(|t| t.path).collect();
         net.set_window(&paths);
     }
