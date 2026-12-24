@@ -72,6 +72,8 @@ data class PlayerState(
     val queuedNext: String = "",
     val loops: Int = 2,
     val fadeSeconds: Int = 8,
+    /** A network track is downloading before it can play. */
+    val loading: Boolean = false,
     /** What ▶▶ / ◀◀ would play; null where they would stop. */
     val next: TrackCard? = null,
     val prev: TrackCard? = null,
@@ -160,6 +162,7 @@ fun TunanteApp(
     nowIndex: Int,
     onListPlay: (Int) -> Unit,
     onListToggle: (Int) -> Unit,
+    net: NetModel,
 ) {
     // Declared out here, not inside the Column: the picker it drives is drawn
     // on top of the whole screen, which is a sibling of the Column and not a
@@ -177,8 +180,9 @@ fun TunanteApp(
 
     // A sheet covers the screen, so back belongs to it while it is up.
     androidx.activity.compose.BackHandler(
-        enabled = adding != null || menuFor != null || pendingRow != null
+        enabled = adding != null || menuFor != null || pendingRow != null || net.formOpen
     ) {
+        net.formOpen = false
         pendingRow = null
         menuFor = null
         adding = null
@@ -243,6 +247,7 @@ fun TunanteApp(
                     onDownloadCovers = onDownloadCovers,
                     coverStatus = coverStatus,
                     onPickFolders = onPickFolders,
+                    net = net,
                 )
                 Dest.Library -> Library(
                     tab, onTab, playlists, openPlaylist, playlistTracks, onOpenPlaylist,
@@ -318,8 +323,15 @@ fun TunanteApp(
             // the key: openRow interprets it by tab, as the tap used to.
             onOpen = { onBrowseRow(folder.path); menuFor = null },
             onDismiss = { menuFor = null },
+            // The bridge's answer, not the row's: other tabs do not carry it.
+            offline = if (folder.remote) remember(folder.path) {
+                com.tunante.android.NativeBridge.nativeNetFolderPinned(folder.path)
+            } else null,
+            onOffline = { on -> net.pinFolder(folder.path, on); menuFor = null },
         )
     }
+
+    if (net.formOpen) NetFormScreen(net) { net.formOpen = false }
 
     pendingRow?.let { (key, deep, name) ->
         PlaylistPicker(

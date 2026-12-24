@@ -159,7 +159,9 @@ fun MiniPlayer(
                 T.fontBody,
                 maxLines = 1,
             )
-            if (state.hasSource && state.artist.isNotEmpty()) {
+            if (state.loading) {
+                Label(tr("Cargando…"), T.warningFg, T.fontSmall, maxLines = 1)
+            } else if (state.hasSource && state.artist.isNotEmpty()) {
                 Label(state.artist, T.textSecondary, T.fontSmall, maxLines = 1)
             }
         }

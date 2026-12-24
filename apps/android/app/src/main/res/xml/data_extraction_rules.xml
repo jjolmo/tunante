@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 31+. The network mirror can be gigabytes, and the secrets are
+     encrypted with a Keystore key that does not leave this device. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="net/" />
+        <exclude domain="sharedpref" path="tunante-secrets.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="net/" />
+        <exclude domain="sharedpref" path="tunante-secrets.xml" />
+    </device-transfer>
+</data-extraction-rules>

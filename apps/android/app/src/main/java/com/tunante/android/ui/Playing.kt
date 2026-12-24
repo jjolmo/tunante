@@ -183,8 +183,13 @@ fun PlayingScreen(
 private fun SeekBlock(state: PlayerState, onSeek: (Long) -> Unit) {
     Seek(state, onSeek)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Label(mmss(state.positionMs), T.textSecondary, T.fontSmall)
-        Label(mmss(state.durationMs), T.textSecondary, T.fontSmall)
+        if (state.loading) {
+            // A network track still downloading: no times to show yet.
+            Label(tr("Cargando…"), T.warningFg, T.fontSmall)
+        } else {
+            Label(mmss(state.positionMs), T.textSecondary, T.fontSmall)
+            Label(mmss(state.durationMs), T.textSecondary, T.fontSmall)
+        }
     }
 }
 

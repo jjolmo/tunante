@@ -24,6 +24,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use tunante_core::db::Database;
 
+mod net;
 mod player;
 use player::Player;
 
@@ -203,6 +204,7 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeOpenDb<'a>(
                                 if let Some(p) = ENGINE.lock().unwrap().as_mut() {
                                     p.set_net(c.clone());
                                 }
+                                net::start_ops(&c, &path);
                                 *NET.lock().unwrap() = Some(c);
                             }
                             Err(e) => log::warn!("network folders unavailable: {e}"),
@@ -262,9 +264,17 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeScan<'a>(
         } else if tunante_core::netroot::is_in_mirror_str(&asked) {
             Vec::new()
         } else {
-            vec![asked]
+            vec![asked.clone()]
         };
+        // Rescan also re-indexes every network folder, in the background.
+        let sources = if asked.is_empty() { net::refresh_all() } else { 0 };
         if roots.is_empty() {
+            if sources > 0 {
+                return Ok(serde_json::json!({ "ok": true, "added": 0, "files": 0, "failed": 0,
+                                               "removed": 0, "ms": 0, "roots": 0,
+                                               "sources": sources })
+                .to_string());
+            }
             return Err("no folders to scan — add one first".into());
         }
 
@@ -360,12 +370,35 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeBrowse<'a>(
     parent: JString,
 ) -> jni::objects::JString<'a> {
     let out = (|| -> Result<String, String> {
-        let parent = jstring_to_string(&mut env, &parent)?;
+        let mut parent = jstring_to_string(&mut env, &parent)?;
         let guard = DB.lock().unwrap();
         let db = guard.as_ref().ok_or("nativeBrowse before nativeOpenDb")?;
         let all = db.get_all_tracks().map_err(|e| e.to_string())?;
 
-        let paths: Vec<String> = all.iter().map(|t| t.path.clone()).collect();
+        // The mirror's own directory is not a level: up from a source is the top.
+        if tunante_core::netroot::net_root().is_some_and(|r| Path::new(&parent) == r) {
+            parent.clear();
+        }
+        let sources = db.net_sources().unwrap_or_default();
+        let mut paths: Vec<String> = all.iter().map(|t| t.path.clone()).collect();
+        // At the top, network sources are their own rows (named, with a state
+        // chip); the local tree is built without their tracks.
+        let mut source_rows = Vec::new();
+        if parent.is_empty() && !sources.is_empty() {
+            for s in &sources {
+                let prefix = format!("{}/", s.mirror_root.trim_end_matches('/'));
+                let mut inside = paths.iter().filter(|p| p.starts_with(&prefix));
+                let first = inside.next().cloned().unwrap_or_default();
+                let count = inside.count() + usize::from(!first.is_empty());
+                let (state, kind) = net::source_state(&s.id);
+                source_rows.push(serde_json::json!({
+                    "path": s.mirror_root, "name": s.name, "count": count, "cover": first,
+                    "source": s.id, "state": state, "stateKind": kind, "remote": true,
+                    "pinned": net::folder_pinned(&s.mirror_root),
+                }));
+            }
+            paths.retain(|p| !tunante_core::netroot::is_in_mirror_str(p));
+        }
         let level = tunante_core::tree::level(&paths, &parent);
 
         // Back to whole tracks for the ones on this level: the screen wants
@@ -378,9 +411,12 @@ pub extern "system" fn Java_com_tunante_android_NativeBridge_nativeBrowse<'a>(
             .folders
             .iter()
             .map(|f| {
+                let remote = tunante_core::netroot::is_in_mirror_str(&f.path);
                 serde_json::json!({ "path": f.path, "name": f.name, "count": f.count,
-                                    "cover": f.first_track })
+                                    "cover": f.first_track, "remote": remote,
+                                    "pinned": remote && net::folder_pinned(&f.path) })
             })
+            .chain(source_rows)
             .collect();
 
         Ok(serde_json::json!({ "ok": true, "folders": folders, "tracks": here }).to_string())

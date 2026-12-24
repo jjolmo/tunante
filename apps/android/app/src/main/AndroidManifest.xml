@@ -22,6 +22,8 @@
     <!-- Downloading cover art. A normal permission: granted at install, no
          runtime prompt, no Play policy implications. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Network folders: whether the network is metered (mobile data). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <!-- Playing with the screen off. Since Android 17 the foreground service is
@@ -37,7 +39,11 @@
         android:label="Tunante"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:theme="@android:style/Theme.Material.NoActionBar"><!-- extractNativeLibs lives in
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"><!-- The network mirror (filesDir/net) and the
+        Keystore-encrypted secrets stay out of backups: past 25 MB the whole
+        backup is skipped, and the secrets cannot be decrypted on another device. --><!-- extractNativeLibs lives in
         app/build.gradle.kts as packaging.jniLibs.useLegacyPackaging: AGP warns if
         it is set here as well, and the build file is the one that wins. -->
 

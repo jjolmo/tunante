@@ -57,6 +57,9 @@ public class PlaybackService extends Service {
 
     public static final String ACTION_START = "com.tunante.android.START";
 
+    /** Alive right now; a network ticket resolves only in this service's tick. */
+    public static volatile boolean running;
+
     private MediaSession session;
     private AudioManager audio;
     private AudioFocusRequest focusRequest;
@@ -106,6 +109,9 @@ public class PlaybackService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        running = true;
+        // Network secrets before anything can open a remote track (plan §2.5).
+        Net.INSTANCE.handOverSecrets(this);
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
         session = new MediaSession(this, "tunante");
@@ -333,6 +339,7 @@ public class PlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        running = false;
         ticking = false;
         try {
             unregisterReceiver(becomingNoisy);

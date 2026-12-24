@@ -228,4 +228,52 @@ public final class NativeBridge {
 
     public static native void nativeStop();
 
+    // ---- Network folders (docs/network-folder-plan.md §5) ----
+
+    /** Every network source with its state chip: {ok, sources:[…]}. */
+    public static native String nativeNetSources();
+
+    /** Connect and list the root. Blocking: call from a thread. */
+    public static native String nativeNetTest(String formJson);
+
+    /** Add a source and start indexing it: {ok, id}. The secret stays in memory only. */
+    public static native String nativeNetAdd(String formJson);
+
+    /** Edit a source; an empty password keeps the current one. */
+    public static native String nativeNetUpdate(String id, String formJson);
+
+    /** The edit form of a source, secrets left out. */
+    public static native String nativeNetSourceForm(String id);
+
+    /** Remove a source with its tracks and its mirror. */
+    public static native String nativeNetRemove(String id);
+
+    /** Re-index a source now, retrying it if it was offline. */
+    public static native void nativeNetRefresh(String id);
+
+    /** Hand a Keystore secret to Rust for this process. Before nativeRestoreSession. */
+    public static native void nativeNetSetSecret(String id, String secret);
+
+    /** {@code noDownloads}: "Con datos móviles: nada" while on mobile data. */
+    public static native void nativeSetMetered(boolean metered, boolean noDownloads);
+
+    /** {ok, cached, pinned, cap}, in bytes. */
+    public static native String nativeNetUsage();
+
+    /** Empty the cache, keeping what is saved offline. */
+    public static native void nativeNetClearCache();
+
+    public static native void nativeNetSetCap(int mb);
+
+    /** "Guardar sin conexión" on a network folder, or its undo. */
+    public static native void nativeNetPinFolder(String path, boolean on);
+
+    public static native boolean nativeNetFolderPinned(String path);
+
+    /** {ok, status:{path: local|remote|queued|downloading|cached|pinned|unavailable}}. */
+    public static native String nativeNetFileStatus(String pathsJson);
+
+    /** Backoff, periodic refresh (0 = only at start), and events: {ok, dirty, events}. */
+    public static native String nativeNetTick(int refreshMin);
+
 }

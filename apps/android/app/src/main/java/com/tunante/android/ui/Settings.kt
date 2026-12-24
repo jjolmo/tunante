@@ -40,6 +40,7 @@ fun SettingsScreen(
     onPickFolders: () -> Unit,
     onDownloadCovers: () -> Unit,
     coverStatus: String,
+    net: NetModel,
 ) {
     Column(Modifier.fillMaxSize().background(T.bgPrimary).verticalScroll(rememberScrollState())) {
         Heading(tr("Música de consola"))
@@ -95,6 +96,9 @@ fun SettingsScreen(
         )
 
         Rule()
+        NetSettings(net)
+
+        Rule()
         // Named for what it does rather than for the verb, which on its own —
         // "Apagar" — did not say apagar *qué*. The interval cycles through the
         // ones mini offers: a picker for four choices costs more taps than
@@ -117,17 +121,18 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun Heading(text: String) =
+internal fun Heading(text: String) =
     Row(Modifier.padding(start = T.gap, top = T.gap, bottom = 4.dp)) {
         Label(text, T.textSecondary, T.fontSmall)
     }
 
 /** Label on the left, what it is set to on the right. */
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     label: String,
     value: String,
     highlighted: Boolean = false,
+    accent: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     Row(
@@ -138,7 +143,7 @@ private fun SettingRow(
             .padding(horizontal = T.gap, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Label(label, if (onClick != null) T.textPrimary else T.textSecondary, T.fontBody)
+        Label(label, if (accent) T.accent else if (onClick != null) T.textPrimary else T.textSecondary, T.fontBody)
         Spacer(Modifier.weight(1f))
         Spacer(Modifier.width(T.gap))
         Label(value, if (highlighted) T.accent else T.textSecondary, T.fontBody, maxLines = 1)

@@ -57,6 +57,9 @@ fun FolderMenu(
     onAddToPlaylist: (deep: Boolean) -> Unit,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
+    /** Null for a local folder; else whether it is kept offline. */
+    offline: Boolean? = null,
+    onOffline: (Boolean) -> Unit = {},
 ) {
     Box(
         Modifier
@@ -99,6 +102,13 @@ fun FolderMenu(
                 Action({ Label("♫", T.accent, T.fontBody) }, tr("Añadir carpeta a lista")) {
                     onAddToPlaylist(false)
                 }
+            }
+            if (offline != null) {
+                Rule()
+                Action(
+                    { Label("⬇", T.accent, T.fontBody) },
+                    if (offline) tr("Quitar de sin conexión") else tr("Guardar sin conexión"),
+                ) { onOffline(!offline) }
             }
             Rule()
             Action({ Label("✕", T.accent, T.fontBody) }, tr("Cancelar"), onDismiss)

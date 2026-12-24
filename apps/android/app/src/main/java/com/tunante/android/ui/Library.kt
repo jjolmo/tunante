@@ -35,6 +35,13 @@ data class Folder(
     val count: Int,
     /** A track inside it, to take the cover from. */
     val cover: String = "",
+    /** Inside a network folder's mirror. */
+    val remote: Boolean = false,
+    /** Kept offline ("Guardar sin conexión"). */
+    val pinned: Boolean = false,
+    /** A network source's own row: its state chip text and kind. */
+    val state: String = "",
+    val stateKind: String = "",
 )
 
 /**
@@ -158,6 +165,13 @@ fun FolderRow(folder: Folder, onClick: () -> Unit, onLongClick: () -> Unit = {})
         Spacer(Modifier.width(T.gap))
         Column(Modifier.weight(1f)) {
             Label(folder.name, T.textPrimary, T.fontBody, maxLines = 1)
+        }
+        if (folder.state.isNotEmpty()) {
+            StateChip(folder.state, folder.stateKind)
+            Spacer(Modifier.width(8.dp))
+        } else if (folder.pinned) {
+            Label(tr("guardado"), T.accentHover, T.fontSmall)
+            Spacer(Modifier.width(8.dp))
         }
         Label(pistas(folder.count), T.textMuted, T.fontSmall)
     }

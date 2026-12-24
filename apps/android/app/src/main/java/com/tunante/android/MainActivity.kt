@@ -21,6 +21,7 @@ import com.tunante.android.ui.ScanState
 import com.tunante.android.ui.tr
 import com.tunante.android.ui.Folder
 import com.tunante.android.ui.LibraryView
+import com.tunante.android.ui.NetModel
 import com.tunante.android.ui.DirListing
 import com.tunante.android.ui.TrackCard
 import com.tunante.android.ui.FolderPicker
@@ -88,6 +89,9 @@ class MainActivity : ComponentActivity() {
     private var seenPath = ""
     private var seenQueued = -1
     private var seenLen = -1
+    private lateinit var net: NetModel
+    /** Where network folders are mirrored, with a trailing slash. */
+    private var netRoot = ""
 
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,6 +108,13 @@ class MainActivity : ComponentActivity() {
         // resolves to a /tmp that does not exist on Android and every archive
         // index is re-downloaded on every lookup.
         NativeBridge.nativeSetCacheDir(cacheDir.absolutePath)
+        // Network folders: Keystore secrets, cap and metered state, before
+        // nativeRestoreSession can open a remote track (plan §2.5).
+        Net.start(this)
+        netRoot = File(filesDir, "net").absolutePath + "/"
+        net = NetModel(applicationContext)
+        net.onLibraryChanged = { if (tab == Tab.Library) browse(view.here) else switchTab(tab) }
+        net.reload()
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -122,7 +133,7 @@ class MainActivity : ComponentActivity() {
         // A fresh install opens on "where is your music?", with the Music
         // folder already ticked when it exists, so the common case is one tap
         // on Analizar. The adb test hooks (--es scan …) skip it.
-        if (roots.isEmpty() && intent?.extras == null) {
+        if (roots.isEmpty() && net.sources.isEmpty() && intent?.extras == null) {
             firstRun = true
             suggestions.firstOrNull { it.path.endsWith("/Music") }?.let { toggleRoot(it.path, true) }
             openPicker()
@@ -184,6 +195,7 @@ class MainActivity : ComponentActivity() {
                     nowIndex = nowIndex,
                     onListPlay = ::playListRow,
                     onListToggle = ::toggleListRow,
+                    net = net,
                     onEnqueueRow = ::enqueueRow,
                     onAddRowToPlaylist = ::addRowToPlaylist,
                     onNewPlaylistWithRow = ::newPlaylistWithRow,
@@ -319,8 +331,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readState(): PlayerState {
+        net.tick()
         val s = JSONObject(NativeBridge.nativeState())
         if (!s.optBoolean("ok", false)) return PlayerState()
+        val loading = s.optBoolean("loading")
+        // A download ticket resolves only in the service's tick; after a Stop
+        // from the media session nothing else would start it again (plan §2.7).
+        if (loading && !PlaybackService.running) {
+            // Refused from the background on API 31+; the next visible poll retries.
+            try {
+                startForegroundService(Intent(this, PlaybackService::class.java))
+            } catch (e: Exception) {
+                Log.w(TAG, "service not started for a download", e)
+            }
+        }
         // The «Lista» follows the player: a new track, a longer or shorter
         // queue, or a new context means the merged rows are stale.
         val path = s.optString("path")
@@ -344,6 +368,7 @@ class MainActivity : ComponentActivity() {
             sleepMinutes = s.optInt("sleepMinutes"),
             loops = s.optInt("loops", 2),
             fadeSeconds = s.optInt("fadeSeconds", 8),
+            loading = loading,
             queued = s.optInt("queued"),
             queuedNext = s.optString("queuedNext"),
             queueLen = s.optInt("queueLen"),
@@ -571,11 +596,16 @@ class MainActivity : ComponentActivity() {
                 label = label,
                 folders = (0 until (folders?.length() ?: 0)).map { i ->
                     val f = folders!!.getJSONObject(i)
+                    val path = f.optString("path")
                     Folder(
-                        f.optString("path"),
+                        path,
                         f.optString("name"),
                         f.optInt("count"),
                         f.optString("cover"),
+                        remote = f.optBoolean("remote") || (netRoot.isNotEmpty() && path.startsWith(netRoot)),
+                        pinned = f.optBoolean("pinned"),
+                        state = f.optString("state"),
+                        stateKind = f.optString("stateKind"),
                     )
                 },
                 tracks = tracksFrom(s.optJSONArray("tracks")),
@@ -777,7 +807,9 @@ class MainActivity : ComponentActivity() {
     private fun reloadRoots() {
         val s = JSONObject(NativeBridge.nativeRoots())
         val a = s.optJSONArray("roots") ?: return
+        // Network sources are monitored roots too, but are managed in their own section.
         roots = (0 until a.length()).map { a.getJSONObject(it).optString("path") }
+            .filter { netRoot.isEmpty() || !it.startsWith(netRoot) }
     }
 
     /**
@@ -785,7 +817,7 @@ class MainActivity : ComponentActivity() {
      * is, because a scan with no roots has nothing to say.
      */
     private fun rescanOrPick() {
-        if (roots.isEmpty()) openPicker() else scan()
+        if (roots.isEmpty() && net.sources.isEmpty()) openPicker() else scan()
     }
 
     /**

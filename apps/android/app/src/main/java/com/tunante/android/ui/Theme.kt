@@ -39,6 +39,12 @@ object T {
     val warningBg = Color(0xFF4A3A10)
     val warningFg = Color(0xFFF0C674)
 
+    /** Network state chips: connected, and needs the user. */
+    val okBg = Color(0xFF1F3A24)
+    val okFg = Color(0xFF8FD694)
+    val errorBg = Color(0xFF4A1F1A)
+    val errorFg = Color(0xFFF0A090)
+
     /**
      * Red, and only for what cannot be undone: the swipe that removes and the
      * bar that empties the queue. Kept apart from [warningFg] on purpose —

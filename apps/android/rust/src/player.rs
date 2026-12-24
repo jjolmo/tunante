@@ -130,6 +130,17 @@ impl Player {
     fn start_with(&mut self, track: &Track, autoplay: bool, start_ms: u64, dir: Dir) -> Result<(), String> {
         self.drop_ticket();
         let prepared = match &self.net {
+            // "Con datos móviles: nada": only what is already on the phone plays.
+            Some(n)
+                if crate::net::NO_DOWNLOADS.load(std::sync::atomic::Ordering::Relaxed)
+                    && n.is_mirror_path(&track.path)
+                    && !matches!(
+                        n.file_status(&track.path),
+                        tunante_net::cache::FileStatus::Cached | tunante_net::cache::FileStatus::Pinned
+                    ) =>
+            {
+                Prepared::Unavailable("no downloads on mobile data".into())
+            }
             Some(n) => n.prepare(&track.path),
             None => Prepared::Local,
         };
