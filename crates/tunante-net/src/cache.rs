@@ -515,15 +515,23 @@ impl NetCache {
         }
     }
 
+    /// A transfer failed. One file's error says nothing about the source:
+    /// an `Io` (a 500, a permission problem) is that file's; an `Offline`
+    /// mid-read (a timeout) drops the connection so the next call reconnects,
+    /// and only a failed reconnect (in `fs`) marks the source offline.
     fn report_error(&self, source_id: &str, e: &NetError) {
-        if matches!(
-            e,
-            NetError::Cancelled | NetError::Changed | NetError::NotFound
-        ) {
-            return;
-        }
-        if let Some(s) = self.inner.sources.lock().get_mut(source_id) {
-            Self::mark_failed(s, e);
+        match e {
+            NetError::Cancelled | NetError::Changed | NetError::NotFound | NetError::Io(_) => return,
+            NetError::Offline(_) => {
+                if let Some(s) = self.inner.sources.lock().get_mut(source_id) {
+                    s.fs = None;
+                }
+            }
+            _ => {
+                if let Some(s) = self.inner.sources.lock().get_mut(source_id) {
+                    Self::mark_failed(s, e);
+                }
+            }
         }
         self.inner.dirty.store(true, Ordering::Relaxed);
     }

@@ -34,7 +34,9 @@ use crate::backend::{join, RemoteEntry, RemoteFs, Validator};
 use crate::{Auth, NetError, SourceConfig};
 
 /// No byte for this long on an open connection counts as a dead server.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+// Seafile's seafdav takes well over 30 s to start answering a PROPFIND on a
+// folder with thousands of files; a shorter wait read as the server being down.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const CHUNK: usize = 64 * 1024;
 /// Upper bound for one PROPFIND answer (a Depth 1 listing of a huge folder).
 const MAX_PROPFIND_BODY: u64 = 64 * 1024 * 1024;

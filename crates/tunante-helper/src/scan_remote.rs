@@ -360,7 +360,12 @@ fn run(
         .ok_or("unknown network source")?;
     let fs = cache.fs(source_id).map_err(|e| e.to_string())?;
     let mut summary = ScanSummary::default();
+    log::info!("net scan: {}: listing starts", src.name);
     let blocked = list_tree(db, cache, &*fs, &src, cancel, on_progress, &mut summary)?;
+    log::info!(
+        "net scan: {}: listing ends: {} folders listed, {} failed, {} held, {} files",
+        src.name, summary.dirs_listed, summary.failed_dirs.len(), summary.held_dirs.len(), summary.files_listed
+    );
     if summary.cancelled {
         return Ok(summary);
     }
@@ -439,6 +444,7 @@ fn list_tree(
 
     let mut batch = Batch::new(db);
     let mut blocked: Vec<String> = Vec::new();
+    let mut offline_in_a_row = 0u32;
     let mut invalidate: Vec<String> = Vec::new();
     let mut forgotten_dirs: Vec<PathBuf> = Vec::new();
     let mut classifier_dirty = false;
@@ -472,24 +478,37 @@ fn list_tree(
 
         // Never hold the write lock across the network.
         batch.commit();
-        let entries = match fs.list(&job.remote) {
-            Ok(e) => e,
+        // One retry: a slow server answers a big folder's PROPFIND late, and
+        // a timeout reads as Offline although the server is up.
+        let listed = fs.list(&job.remote).or_else(|e| match e {
+            NetError::Offline(_) | NetError::Io(_) => fs.list(&job.remote),
+            other => Err(other),
+        });
+        let entries = match listed {
+            Ok(e) => {
+                offline_in_a_row = 0;
+                e
+            }
             Err(e) => {
-                let whole_source = job.remote.is_empty()
-                    || matches!(
-                        e,
-                        NetError::Offline(_)
-                            | NetError::Auth
-                            | NetError::HostKeyMismatch { .. }
-                            | NetError::HostKeyUnknown { .. }
-                            | NetError::Tls { .. }
-                    );
-                if whole_source {
+                let needs_user = matches!(
+                    e,
+                    NetError::Auth
+                        | NetError::HostKeyMismatch { .. }
+                        | NetError::HostKeyUnknown { .. }
+                        | NetError::Tls { .. }
+                );
+                if matches!(e, NetError::Offline(_)) {
+                    offline_in_a_row += 1;
+                }
+                // The root, a credential problem, or a server that stopped
+                // answering altogether end the listing; one folder does not.
+                if job.remote.is_empty() || needs_user || offline_in_a_row >= 5 {
+                    log::warn!("net scan: listing {:?} failed, stopping: {e}", job.remote);
                     return Err(e.to_string());
                 }
-                log::warn!("net scan: listing {}: {e}", job.remote);
+                // Its rows stay as last listed, and stay probe-able.
+                log::warn!("net scan: listing {:?} failed, keeping its rows: {e}", job.remote);
                 summary.failed_dirs.push(job.remote.clone());
-                blocked.push(job.remote.clone());
                 continue;
             }
         };
@@ -743,19 +762,26 @@ fn probe_pass(
     let was_cached: HashMap<String, bool> = rows.iter().map(|r| (r.path.clone(), r.cached)).collect();
 
     let mut jobs: Vec<ProbeJob> = Vec::new();
+    let (mut n_blocked, mut n_stamped, mut n_failed_before) = (0usize, 0usize, 0usize);
     for r in &rows {
         let Some(remote) = &r.remote_path else { continue };
-        if r.role != "track" || is_blocked(remote, blocked) {
+        if r.role != "track" {
+            continue;
+        }
+        if is_blocked(remote, blocked) {
+            n_blocked += 1;
             continue;
         }
         let siblings = &by_dir[parent(remote)];
         let (stamp, key) = remote_stamp(r, siblings, opts);
         let stamped = db.scan_stamp(&r.path).ok().flatten() == Some(stamp);
         if stamped {
+            n_stamped += 1;
             continue;
         }
         let failed_same = r.probe_failed_stamp.as_deref() == Some(key.as_str());
         if failed_same && !(r.needs_full_probe && r.cached) {
+            n_failed_before += 1;
             continue;
         }
         let sparse = companions::family(remote) == Family::Plain
@@ -769,9 +795,15 @@ fn probe_pass(
         vgm_path::is_single_track_extension(&ext)
     });
     let total = jobs.len() as u32;
+    log::info!(
+        "net scan: {}: probe pass starts: {} to probe, {} already stamped, {} failed before (unchanged), {} in held folders",
+        src.name, total, n_stamped, n_failed_before, n_blocked
+    );
     if total == 0 {
         return;
     }
+    let fetch_errors = std::sync::atomic::AtomicU32::new(0);
+    let offline_in_a_row = std::sync::atomic::AtomicU32::new(0);
     cache.set_indexing(source_id, 0, total);
     on_progress(0, total);
 
@@ -834,8 +866,20 @@ fn probe_pass(
                 }
                 Outcome::Fetch(NetError::Cancelled) => {}
                 Outcome::Fetch(e) => {
-                    log::warn!("net scan: fetching {}: {e}", job.row.path);
-                    if !matches!(e, NetError::NotFound | NetError::Changed | NetError::Io(_)) {
+                    // Skipped, not stamped: the next refresh tries it again.
+                    fetch_errors.fetch_add(1, Ordering::Relaxed);
+                    log::warn!("net scan: fetching {} failed, skipped: {e}", job.row.path);
+                    let needs_user = matches!(
+                        e,
+                        NetError::Auth | NetError::HostKeyMismatch { .. } | NetError::HostKeyUnknown { .. } | NetError::Tls { .. }
+                    );
+                    let offline = matches!(e, NetError::Offline(_));
+                    let run = if offline { offline_in_a_row.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
+                    if !offline {
+                        offline_in_a_row.store(0, Ordering::Relaxed);
+                    }
+                    if needs_user || run >= 10 {
+                        log::warn!("net scan: {}: probe pass stops: {e}", src.name);
                         stop.store(true, Ordering::Relaxed);
                     }
                 }
@@ -849,6 +893,15 @@ fn probe_pass(
     if cancel.load(Ordering::Relaxed) {
         summary.cancelled = true;
     }
+    log::info!(
+        "net scan: {}: probe pass ends: {} probed, {} probe failures, {} fetch errors skipped{}{}",
+        src.name,
+        summary.probed,
+        summary.probe_failed,
+        fetch_errors.load(Ordering::Relaxed),
+        if stop.load(Ordering::Relaxed) { ", stopped early" } else { "" },
+        if summary.cancelled { ", cancelled" } else { "" },
+    );
 }
 
 fn apply_probe(

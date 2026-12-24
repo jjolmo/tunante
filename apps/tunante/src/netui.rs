@@ -112,14 +112,17 @@ mod real {
     /// Ticks (500 ms) before the first automatic refresh: the window's first
     /// seconds belong to the window, as with the startup scan.
     const STARTUP_TICKS: u64 = 10;
-    /// While a refresh runs, re-read the library this often so stubs appear.
-    const LIBRARY_EVERY: u64 = 10;
+    /// While a refresh runs, check this often whether the library grew, and
+    /// rebuild it only then: a full rebuild per batch kept the UI thread busy.
+    const LIBRARY_EVERY: u64 = 60;
     /// Ticks between two full source syncs driven by the cache's dirty flag.
     const SYNC_EVERY: u64 = 2;
 
     pub struct NetUi {
         ops: Option<NetOps>,
         ticks: Cell<u64>,
+        /// Track count at the last library rebuild asked for while indexing.
+        library_count: Cell<i64>,
         last_sync: Cell<u64>,
         sync_pending: Cell<bool>,
         last_states: RefCell<Vec<(String, String, StateKind)>>,
@@ -130,6 +133,7 @@ mod real {
             NetUi {
                 ops: net.map(|n| NetOps::new(n.clone(), dbfile, crate::probe_opts)),
                 ticks: Cell::new(0),
+                library_count: Cell::new(-1),
                 last_sync: Cell::new(0),
                 sync_pending: Cell::new(false),
                 last_states: RefCell::new(Vec::new()),
@@ -323,7 +327,11 @@ mod real {
             }
             // The rebuild runs on this thread, so one never overlaps the next.
             if o.any_refreshing() && t % LIBRARY_EVERY == 0 {
-                out.library_changed = true;
+                let n = db.count_tracks().map(|(n, _)| n).unwrap_or(-1);
+                if n != self.library_count.get() {
+                    self.library_count.set(n);
+                    out.library_changed = true;
+                }
             }
             // The dirty flag is set constantly while indexing: a full sync at
             // most every SYNC_EVERY ticks, a chip change at once.

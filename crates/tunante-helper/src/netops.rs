@@ -496,6 +496,14 @@ mod imp {
                     }
                     Err(e) => Err(e.to_string()),
                 };
+                match &result {
+                    Ok(s) => log::info!(
+                        "net scan: refresh of {id} done: {} folders listed ({} failed), {} files, {} stubs, {} probed, {} probe failures{}",
+                        s.dirs_listed, s.failed_dirs.len(), s.files_listed, s.stubs_added, s.probed, s.probe_failed,
+                        if s.cancelled { ", cancelled" } else { "" }
+                    ),
+                    Err(e) => log::warn!("net scan: refresh of {id} failed: {e}"),
+                }
                 if !cancel.load(Ordering::Relaxed) {
                     ops.cache.recompute_pins(&id);
                 }
