@@ -143,8 +143,9 @@ jobs:
           grep -oE 'native[A-Z][A-Za-z]+\(' \
             apps/android/app/src/main/java/com/tunante/android/NativeBridge.java \
             | tr -d '(' | sort -u > /tmp/java.txt
-          grep -oE 'NativeBridge_native[A-Za-z]+' \
-            apps/android/rust/src/lib.rs \
+          # Every module of the crate: the network-folder bridge lives in net.rs.
+          grep -ohE 'NativeBridge_native[A-Za-z]+' \
+            apps/android/rust/src/*.rs \
             | sed 's/.*NativeBridge_//' | sort -u > /tmp/rust.txt
 
           echo "declared in Java: $(wc -l < /tmp/java.txt), exported from Rust: $(wc -l < /tmp/rust.txt)"

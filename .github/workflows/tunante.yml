@@ -369,7 +369,7 @@ jobs:
     # Nothing to attach to if the release that triggered this one failed.
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: macOS arm64
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
