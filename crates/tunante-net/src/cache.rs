@@ -397,6 +397,20 @@ impl NetCache {
         self.kick();
     }
 
+    /// Forget a source's connection and error after it was edited: a new
+    /// password leaves the row unchanged, so `reload_sources` alone would keep
+    /// the old auth error.
+    pub fn reset(&self, source_id: &str) {
+        if let Some(s) = self.inner.sources.lock().get_mut(source_id) {
+            s.fs = None;
+            s.state = ConnState::Unknown;
+            s.retry_at = None;
+            s.backoff = 0;
+        }
+        self.inner.dirty.store(true, Ordering::Relaxed);
+        self.kick();
+    }
+
     /// The source a mirror path belongs to.
     pub fn source_of(&self, path: &str) -> Option<String> {
         let rel = Path::new(base_of(path))

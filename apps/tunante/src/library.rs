@@ -481,10 +481,13 @@ impl Tree {
 
     fn push_folder(&self, db: &Database, dir: &Path, depth: usize, out: &mut Vec<Row>) {
         let mut key = dir.to_string_lossy().to_string();
-        let mut label = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| key.clone());
+        // A source's mirror root is a UUID on disk; renamed remote folders
+        // carry an escaped name. Show what the server calls them.
+        let mut label = crate::netui::folder_name(db, &key).unwrap_or_else(|| {
+            dir.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| key.clone())
+        });
 
         let mut contents = self.contents(db, &key, dir);
         // Single-child chains compact into one row, VS Code style: a/b/c
@@ -496,6 +499,7 @@ impl Tree {
             let Some(name) = only.file_name().map(|n| n.to_string_lossy().to_string()) else {
                 break;
             };
+            let name = crate::netui::folder_name(db, &only.to_string_lossy()).unwrap_or(name);
             label = format!("{label}/{name}");
             key = only.to_string_lossy().to_string();
             contents = self.contents(db, &key, &only);
@@ -712,8 +716,14 @@ pub fn folder_context(db: &Database, folder: &str) -> Vec<Track> {
 /// Directories directly under `dir`, sorted, ignoring anything unreadable.
 fn child_dirs(dir: &Path) -> Vec<PathBuf> {
     let mut v: BTreeMap<String, PathBuf> = BTreeMap::new();
+    // A local root that contains the network mirror must not list it: its
+    // tracks already show under their source.
+    let outside = !tunante_core::netroot::is_in_mirror(dir);
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
+            if outside && tunante_core::netroot::is_in_mirror(&e.path()) {
+                continue;
+            }
             if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 v.insert(e.file_name().to_string_lossy().to_string(), e.path());
             }

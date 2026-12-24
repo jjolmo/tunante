@@ -65,6 +65,7 @@ mod filedialog;
 mod picker;
 mod netlink;
 mod netsetup;
+mod netui;
 mod player;
 mod single;
 mod store;
@@ -301,6 +302,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let net = netsetup::start(&dbfile, &db);
 
     if let Some(folder) = &scan_target {
+        if tunante_core::netroot::is_in_mirror(folder) {
+            eprintln!("{} está dentro de la caché de carpetas de red; no se escanea", folder.display());
+            std::process::exit(2);
+        }
         eprintln!("escaneando {}…", folder.display());
         let id = format!("{:x}", folder.to_string_lossy().len());
         let _ = db.add_monitored_folder(&id, &folder.to_string_lossy());
@@ -518,6 +523,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rows_model = Rc::new(VecModel::from(Vec::<LibraryRow>::new()));
 
     let db = Rc::new(db);
+    // Network sources: add/edit/remove, refreshes and pins (netui.rs).
+    let netui = Rc::new(netui::NetUi::new(net.as_ref(), &dbfile));
 
     if let Some(n) = fake_rows {
         rows_model.set_vec(generated_rows(n));
@@ -688,7 +695,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             for f in &folders {
-                if f.watching_enabled {
+                if f.watching_enabled && !tunante_core::netroot::is_in_mirror_str(&f.path) {
                     if let Err(e) = w.start_watching(&f.path) {
                         eprintln!("no se pudo vigilar {}: {e}", f.path);
                     }
@@ -800,6 +807,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let dbfile = dbfile.clone();
         let scan_cancel = scan_cancel.clone();
         Rc::new(move |ui: &AppWindow, folders: Vec<PathBuf>, watch: bool| {
+            // The network mirror is the cache's, never a local root.
+            let folders: Vec<PathBuf> =
+                folders.into_iter().filter(|f| !tunante_core::netroot::is_in_mirror(f)).collect();
             if folders.is_empty() {
                 return;
             }
@@ -1736,7 +1746,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .get_setting("rating_source_priority")
                 .ok()
                 .flatten();
-            {
+            // Remote tracks keep their rating in the database only (v1).
+            if !netui::is_remote(&path) {
                 let path = path.clone();
                 std::thread::spawn(move || {
                     if let Err(e) = tunante_helper::rate(
@@ -1979,6 +1990,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let Some(path) = path else { return };
             let (real, _) = tunante_core::vgm_path::parse_vgm_path(&path);
+            // The mirror is the cache's private tree, not the user's files.
+            if netui::is_remote(real) {
+                return;
+            }
             // FileManager1 selects the file itself; the xdg-open fallback
             // inside only opens the folder when nobody answers the bus.
             integrate::reveal(std::path::Path::new(real));
@@ -1998,6 +2013,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             let (st, player_c, job, tick) = (table_state.clone(), player.clone(), job.clone(), tick.clone());
             let db_c = db_c.clone();
+            let net_c = net.clone();
             let weak = ui.as_weak();
             ui.on_table_convert(move |index| {
                 if job.borrow().is_some() {
@@ -2065,6 +2081,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     current: 0,
                     failures: Vec::new(),
+                    net: net_c.clone(),
                 });
                 let (job, db_c, weak) = (job.clone(), db_c.clone(), weak.clone());
                 let tick_w = Rc::downgrade(&tick);
@@ -2933,7 +2950,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .get_setting("rating_source_priority")
                 .ok()
                 .flatten();
-            {
+            if !netui::is_remote(&track.path) {
                 let path = track.path.clone();
                 std::thread::spawn(move || {
                     if let Err(e) = tunante_helper::rate(
@@ -3443,6 +3460,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     ui.on_library_reveal_path(|path| {
+        if netui::is_remote(&path) {
+            return;
+        }
         integrate::reveal(&std::path::Path::new(path.as_str()).join("."));
     });
 
@@ -3467,6 +3487,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(folder) = folders.iter().find(|f| f.id == id.as_str()) else {
                 return;
             };
+            // A network source leaves only through its own "Quitar", which
+            // also drops its net_sources row.
+            if tunante_core::netroot::is_in_mirror_str(&folder.path) {
+                return;
+            }
             // Prune its tracks, but never the ones another root still
             // covers — nested folders were absorbed on add, and removal
             // must not take the survivors' music with it.
@@ -3532,7 +3557,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let db_p = db.clone();
         ui.on_folder_revealed(move |id| {
-            if let Some(path) = sidebar_folder_path(&db_p, &id) {
+            if let Some(path) = sidebar_folder_path(&db_p, &id).filter(|p| !netui::is_remote(p)) {
                 // reveal() selects a file; for a folder, opening it plain is
                 // the right verb, so hand it a child that may not exist and
                 // let the fallback open the folder itself.
@@ -4170,12 +4195,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (db, dbfile, scan_tx) = (db.clone(), dbfile.clone(), scan_tx.clone());
         let scan_cancel = scan_cancel.clone();
         let scan_quiet = scan_quiet.clone();
+        let netui = netui.clone();
         Rc::new(move |ui: &AppWindow, quiet: bool| {
+            // Network sources are indexed by their own worker, never walked.
+            for s in netui.list_sources(&db) {
+                netui.refresh_source(&s.id);
+            }
             let folders: Vec<PathBuf> = db
                 .get_monitored_folders()
                 .unwrap_or_default()
                 .into_iter()
                 .map(|f| PathBuf::from(f.path))
+                .filter(|f| !tunante_core::netroot::is_in_mirror(f))
                 .collect();
             if folders.is_empty() {
                 return;
@@ -4483,6 +4514,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .get_all_tracks_unfiltered()
             .unwrap_or_default()
             .into_iter()
+            // Remote ratings live in the database; the mirror copy may be gone.
+            .filter(|t| !netui::is_remote(&t.path))
             .map(|t| (t.rating, t.path, t.id))
             .collect();
         if !items.is_empty() {
@@ -6122,6 +6155,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let played_scope_t = played_scope.clone();
         let scan_quiet_t = scan_quiet.clone();
         let start_scan_t = start_scan.clone();
+        let netui_t = netui.clone();
         /// How long after the window opens the startup scan begins, in 500 ms
         /// ticks. The first seconds belong to the window — models, covers, the
         /// session being resumed — and a walk of a large folder competing with
@@ -6158,6 +6192,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         adopt_folders(&ui, paths, true);
                     }
+                }
+
+                // Network sources: reconnects, automatic refreshes, and what
+                // their workers finished.
+                let net_tick = netui_t.tick(&db);
+                if net_tick.library_changed {
+                    library_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if net_tick.art_changed {
+                    art_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if net_tick.sources_changed && !net_tick.library_changed {
+                    refresh_pinned(&db, &pinned_model);
+                }
+                for (id, ok, message) in &net_tick.indexed {
+                    log::info!("red: {id} {}: {message}", if *ok { "actualizada" } else { "falló" });
                 }
 
                 // Scan progress, and the handover when it finishes.
@@ -7155,6 +7205,11 @@ fn refresh_artwork(ui: &AppWindow, path: Option<&str>, max_side: u32) {
 fn load_artwork(path: Option<&str>, max_side: u32) -> Option<(slint::Image, slint::Image)> {
     let uri = path.and_then(|p| {
         let real = tunante_core::vgm_path::parse_vgm_path(p).0.to_string();
+        // A remote track has embedded art only once cached; the mirror holds
+        // no file for it otherwise.
+        if netui::is_remote(&real) && !std::path::Path::new(&real).is_file() {
+            return None;
+        }
         tunante_helper::artwork(std::path::Path::new(&real), std::time::Duration::from_secs(5))
     })?;
     let img = decode_cover(&uri, max_side)?;
@@ -7642,6 +7697,8 @@ struct ConvertJob {
     current: usize,
     /// Tracks that failed, with why; the rest carry on.
     failures: Vec<(String, String)>,
+    /// Remote inputs are downloaded through it before encoding.
+    net: Option<netlink::NetCache>,
 }
 
 enum ConvertEvent {
@@ -7712,6 +7769,19 @@ fn drain_convert(ui: &AppWindow, job: &RefCell<Option<ConvertJob>>, db: &Databas
             }
             Ok(Some(chosen)) => {
                 j.saving = None;
+                // Nothing but the cache writes into the mirror (its startup
+                // reconciliation moves strays to .orphans).
+                if tunante_core::netroot::is_in_mirror(&chosen) {
+                    ui.set_convert_heading(tunante_core::i18n::tr("No se pudo convertir").into());
+                    ui.set_convert_detail(chosen.to_string_lossy().to_string().into());
+                    ui.set_convert_message(
+                        tunante_core::i18n::tr("No se puede guardar dentro de la caché de las carpetas de red").into(),
+                    );
+                    ui.set_convert_progress(0.0);
+                    ui.set_convert_state(2);
+                    ui.set_converting(true);
+                    return false;
+                }
                 if let Some(dir) = chosen.parent() {
                     let _ = db.set_setting("convert_last_dir", &dir.to_string_lossy());
                 }
@@ -7734,7 +7804,7 @@ fn drain_convert(ui: &AppWindow, job: &RefCell<Option<ConvertJob>>, db: &Databas
                 j.target = chosen;
 
                 let (tx, rx) = std::sync::mpsc::channel();
-                let (requests, cancel) = (j.requests.clone(), j.cancel.clone());
+                let (requests, cancel, net) = (j.requests.clone(), j.cancel.clone(), j.net.clone());
                 std::thread::spawn(move || {
                     use tunante_helper::export::{export_mp3, ExportError};
                     for (i, request) in requests.iter().enumerate() {
@@ -7742,6 +7812,16 @@ fn drain_convert(ui: &AppWindow, job: &RefCell<Option<ConvertJob>>, db: &Databas
                             break;
                         }
                         let _ = tx.send(ConvertEvent::Started(i));
+                        // A remote input is fetched whole first and held until
+                        // its encode ends.
+                        let _lease = match netlink::materialise(net.as_ref(), &request.path, &cancel) {
+                            Ok(lease) => lease,
+                            Err(_) if cancel.load(std::sync::atomic::Ordering::Relaxed) => break,
+                            Err(e) => {
+                                let _ = tx.send(ConvertEvent::Failed(i, e));
+                                continue;
+                            }
+                        };
                         let progress = tx.clone();
                         match export_mp3(request, &cancel, |p| {
                             let _ = progress.send(ConvertEvent::Progress(p));
@@ -8935,12 +9015,12 @@ fn open_scope_in_table(
 /// database is the one truth about it.
 fn refresh_pinned(db: &Database, model: &VecModel<PinnedRow>) {
     let row = |id: String, path: &str, removable: bool| PinnedRow {
-        name: SharedString::from(
+        name: SharedString::from(netui::folder_name(db, path).unwrap_or_else(|| {
             std::path::Path::new(path)
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.to_string()),
-        ),
+                .unwrap_or_else(|| path.to_string())
+        })),
         count: SharedString::from(
             db.count_tracks_under(path)
                 .map(|n| n.to_string())
@@ -8977,11 +9057,12 @@ fn scope_label(db: &Database, scope: &Scope) -> String {
         Scope::Album(name) => return tunante_core::i18n::tr("Álbum · {}").replace("{}", name),
         Scope::Folder(f) | Scope::Tree(f) => tunante_core::i18n::tr("Carpeta · {}").replace(
             "{}",
-            &
-            std::path::Path::new(f)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| f.clone()),
+            &netui::folder_name(db, f).unwrap_or_else(|| {
+                std::path::Path::new(f)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| f.clone())
+            }),
         ),
         Scope::Queue { paths } => {
             return tunante_core::i18n::tr("Cola · {} pistas").replace("{}", &paths.len().to_string());
@@ -9083,6 +9164,8 @@ fn refresh_library_folders(db: &Database, model: &VecModel<FolderRow>) {
         db.get_monitored_folders()
             .unwrap_or_default()
             .into_iter()
+            // Network sources have their own list in "Red y caché".
+            .filter(|f| !tunante_core::netroot::is_in_mirror_str(&f.path))
             .map(|f| FolderRow {
                 id: SharedString::from(f.id),
                 path: SharedString::from(f.path),

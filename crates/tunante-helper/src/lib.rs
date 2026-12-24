@@ -20,6 +20,7 @@ use std::time::Duration;
 use rodio::Source;
 
 pub mod export;
+pub mod netops;
 pub mod scan;
 #[cfg(feature = "net")]
 pub mod scan_remote;
