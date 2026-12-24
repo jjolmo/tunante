@@ -64,12 +64,40 @@ impl Database {
     /// The rules, with the registered roots and the user's corrections folded
     /// in. Built once and cached until something it depends on changes.
     pub fn classifier(&self) -> Result<Arc<Classifier>, DbError> {
+        // Another connection (the indexer's, the UI's) may have changed roots,
+        // overrides or network names since this cache was built.
+        let gen = self.classifier_gen_stored();
+        if gen != self.classifier_gen.get() {
+            self.classifier_gen.set(gen);
+            *self.classifier.borrow_mut() = None;
+        }
         if let Some(c) = self.classifier.borrow().as_ref() {
             return Ok(Arc::clone(c));
         }
         let built = Arc::new(self.build_classifier()?);
         *self.classifier.borrow_mut() = Some(Arc::clone(&built));
         Ok(built)
+    }
+
+    fn classifier_gen_stored(&self) -> i64 {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = 'classifier_gen'", [], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// Invalidate the classifier on every connection, not just this one:
+    /// bumps a counter each connection compares before reusing its cache.
+    pub fn invalidate_classifier_everywhere(&self) -> Result<(), DbError> {
+        let next = self.classifier_gen_stored() + 1;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('classifier_gen', ?1, strftime('%s', 'now'))",
+            [next.to_string()],
+        )?;
+        self.classifier_gen.set(next);
+        *self.classifier.borrow_mut() = None;
+        Ok(())
     }
 
     fn build_classifier(&self) -> Result<Classifier, DbError> {
@@ -104,13 +132,19 @@ impl Database {
                 }
             }
         }
-        Ok(Classifier::new(roots, tracks, folders))
+        let root_names: Vec<(String, String)> = self
+            .conn
+            .prepare("SELECT mirror_root, name FROM net_sources")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let renamed = self.net_renamed_dirs()?;
+        Ok(Classifier::new(roots, tracks, folders).with_net_names(root_names, renamed))
     }
 
     /// Forget the cached classifier. Call after anything it was built from
     /// changes — the roots or the overrides.
     pub fn invalidate_classifier(&self) {
-        *self.classifier.borrow_mut() = None;
+        let _ = self.invalidate_classifier_everywhere();
     }
 
     // --- overrides ---

@@ -176,3 +176,51 @@ pub fn is_psf2_file(path: &Path) -> bool {
         .map(|e| is_psf2_format(e))
         .unwrap_or(false)
 }
+
+/// Parse a file stem like "33 Enemy Deleted" into ("Enemy Deleted", Some(33)).
+/// Without a leading number the whole stem is the title. Shared by the
+/// metadata readers' fallback and the network indexer's stub rows, so a stub
+/// and its later probe agree.
+pub fn title_and_track_from_stem(stem: &str) -> (String, Option<i32>) {
+    let trimmed = stem.trim();
+    if let Some(first_non_digit) = trimmed.find(|c: char| !c.is_ascii_digit()) {
+        let num_part = &trimmed[..first_non_digit];
+        if !num_part.is_empty() {
+            if let Ok(num) = num_part.parse::<i32>() {
+                let rest = trimmed[first_non_digit..].trim_start_matches([' ', '-', '_', '.']);
+                if !rest.is_empty() {
+                    return (rest.to_string(), Some(num));
+                }
+            }
+        }
+    }
+    (trimmed.to_string(), None)
+}
+
+/// The codec name a reader reports for a file it can only name by extension.
+pub fn codec_from_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_uppercase())
+        .unwrap_or_else(|| "Unknown".to_string())
+}
+
+/// Whether one file always gives exactly one track: plain formats and the PSF
+/// family the PSF readers handle. GME, KSS and vgmstream containers may hold
+/// subsongs (`file#n`). SSF/DSF/QSF/NCSF are not here: no PSF reader takes
+/// them, so they go through the vgmstream reader, which may split them.
+pub fn is_single_track_extension(ext: &str) -> bool {
+    let e = ext.to_lowercase();
+    is_standard_format(&e)
+        || e == "opus"
+        || ["gsf", "minigsf", "2sf", "mini2sf", "psf", "minipsf", "psf2", "minipsf2", "usf", "miniusf"]
+            .contains(&e.as_str())
+}
+
+/// Whether the PSF readers parse this file's title from its name when the
+/// tags have none (standard formats keep the raw stem).
+pub fn parses_title_from_name(ext: &str) -> bool {
+    let e = ext.to_lowercase();
+    ["gsf", "minigsf", "2sf", "mini2sf", "psf", "minipsf", "psf2", "minipsf2", "usf", "miniusf"]
+        .contains(&e.as_str())
+}

@@ -7,6 +7,7 @@ pub enum RepeatMode {
     One,
 }
 
+#[derive(Clone)]
 pub struct PlayQueue {
     tracks: Vec<Track>,
     current_index: Option<usize>,
@@ -175,6 +176,7 @@ impl PlayQueue {
             cursor = Some(candidate_idx);
             let track = &self.tracks[candidate_idx];
             if self.short_filter_threshold_ms <= 0
+                || track.duration_ms <= 0
                 || track.duration_ms >= self.short_filter_threshold_ms
             {
                 return Some(track.clone());
@@ -232,6 +234,7 @@ impl PlayQueue {
             }
             let track = &self.tracks[candidate_idx];
             if self.short_filter_threshold_ms <= 0
+                || track.duration_ms <= 0
                 || track.duration_ms >= self.short_filter_threshold_ms
             {
                 return Some(track);
@@ -264,6 +267,7 @@ impl PlayQueue {
             };
             let track = &self.tracks[prev_idx];
             if self.short_filter_threshold_ms <= 0
+                || track.duration_ms <= 0
                 || track.duration_ms >= self.short_filter_threshold_ms
             {
                 return Some(track);
@@ -303,6 +307,7 @@ impl PlayQueue {
             self.current_index = Some(prev_idx);
             let track = &self.tracks[prev_idx];
             if self.short_filter_threshold_ms <= 0
+                || track.duration_ms <= 0
                 || track.duration_ms >= self.short_filter_threshold_ms
             {
                 return Some(track.clone());
@@ -467,6 +472,91 @@ impl PlayQueue {
             (None, Some(k)) => k.checked_sub(1),
             (None, None) => None,
         }
+    }
+
+    /// The tracks `next()` would return over the next `k` calls, without
+    /// moving: what the network cache prefetches. Returns them and whether the
+    /// prediction stopped at a queued track outside the context (where, with
+    /// `adopts_context`, the app swaps in a new context and a new shuffle
+    /// order, so nothing past it can be known yet).
+    pub fn upcoming(&self, k: usize, adopts_context: bool) -> (Vec<Track>, bool) {
+        let mut out = Vec::new();
+        let mut current = self.current_index;
+        let mut resume = self.resume_at;
+        for t in &self.user_queue {
+            if out.len() >= k {
+                return (out, false);
+            }
+            out.push(t.clone());
+            if self.continue_from_queue {
+                match self.tracks.iter().position(|c| c.id == t.id) {
+                    Some(idx) => {
+                        current = Some(idx);
+                        resume = None;
+                    }
+                    None if adopts_context => return (out, true),
+                    None => {}
+                }
+            }
+        }
+        if self.tracks.is_empty() {
+            return (out, false);
+        }
+        let len = self.tracks.len();
+        let mut cursor = match (current, resume) {
+            (Some(i), _) => Some(i),
+            (None, Some(r)) => r.checked_sub(1),
+            (None, None) => None,
+        };
+        let mut tries = 0;
+        while out.len() < k && tries < len * 2 {
+            tries += 1;
+            let idx = match self.repeat {
+                RepeatMode::One => {
+                    if let Some(i) = current {
+                        out.push(self.tracks[i].clone());
+                    }
+                    break;
+                }
+                RepeatMode::All => match cursor {
+                    Some(i) if self.shuffle => self.next_shuffle_index(i).0,
+                    Some(i) => (i + 1) % len,
+                    None => 0,
+                },
+                RepeatMode::Off => match cursor {
+                    Some(i) if self.shuffle => {
+                        let (ni, wrapped) = self.next_shuffle_index(i);
+                        if wrapped {
+                            break;
+                        }
+                        ni
+                    }
+                    Some(i) => i + 1,
+                    None => 0,
+                },
+            };
+            if idx >= len {
+                break;
+            }
+            cursor = Some(idx);
+            let t = &self.tracks[idx];
+            if self.short_filter_threshold_ms <= 0
+                || t.duration_ms <= 0
+                || t.duration_ms >= self.short_filter_threshold_ms
+            {
+                if out.iter().any(|o: &Track| o.id == t.id) {
+                    break;
+                }
+                out.push(t.clone());
+            }
+        }
+        (out, false)
+    }
+
+    /// Drop a pending context update that could not be adopted (its folder
+    /// has no rows any more), so nobody retries it forever.
+    pub fn clear_pending_context(&mut self) {
+        self.pending_context_update = None;
     }
 
     /// Returns (next_real_index, wrapped) where `wrapped` is true when

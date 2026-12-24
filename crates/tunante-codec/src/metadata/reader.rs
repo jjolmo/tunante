@@ -361,10 +361,7 @@ fn read_image_as_data_uri(path: &Path) -> Option<String> {
 }
 
 fn detect_codec(path: &Path) -> String {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_uppercase())
-        .unwrap_or_else(|| "Unknown".to_string())
+    tunante_core::vgm_path::codec_from_extension(path)
 }
 
 /// Fallback metadata reader for files that no specialized reader supports.
@@ -495,19 +492,7 @@ fn parse_rating_string(s: &str) -> Option<i32> {
 /// Parse a filename like "33 Enemy Deleted" into (title: "Enemy Deleted", track_number: Some(33)).
 /// If no leading number is found, returns the full filename as title.
 fn parse_title_and_track_number(filename: &str) -> (String, Option<i32>) {
-    let trimmed = filename.trim();
-    if let Some(first_non_digit) = trimmed.find(|c: char| !c.is_ascii_digit()) {
-        let num_part = &trimmed[..first_non_digit];
-        if !num_part.is_empty() {
-            if let Ok(num) = num_part.parse::<i32>() {
-                let rest = trimmed[first_non_digit..].trim_start_matches([' ', '-', '_', '.']);
-                if !rest.is_empty() {
-                    return (rest.to_string(), Some(num));
-                }
-            }
-        }
-    }
-    (trimmed.to_string(), None)
+    tunante_core::vgm_path::title_and_track_from_stem(filename)
 }
 
 

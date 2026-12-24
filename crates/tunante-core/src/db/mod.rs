@@ -1,5 +1,6 @@
 mod classification;
 pub mod models;
+pub mod net;
 mod schema;
 
 pub use classification::{ClassificationOverride, UnclassifiedFolder, CLASSIFIER_VERSION};
@@ -40,6 +41,9 @@ pub struct Database {
     /// and the helper open their own `Database` and never touch it, so an
     /// import still sees every file on disk.
     hide_shorter_than_ms: Cell<i64>,
+    /// The `classifier_gen` setting this connection's cached classifier was
+    /// built at.
+    classifier_gen: Cell<i64>,
 }
 
 /// Escape a path so it can be used as a literal prefix inside a `LIKE` pattern.
@@ -61,6 +65,19 @@ fn like_prefix(path: &str) -> String {
 
 /// A `WHERE` clause over `tracks`: the row lies under no monitored folder.
 /// `substr` rather than `LIKE`, whose `_` would match any character.
+/// ` AND path NOT LIKE '<mirror>%'` for a folder query on a root that is
+/// not itself in the network mirror, so a root that contains the mirror
+/// (say `~`) does not list every remote track a second time.
+fn mirror_exclusion(folder: &str) -> String {
+    match crate::netroot::net_root_prefix() {
+        Some(prefix) if !crate::netroot::is_in_mirror_str(folder) => format!(
+            " AND path NOT LIKE '{}%' ESCAPE '\\'",
+            like_prefix(&prefix).replace('\'', "''")
+        ),
+        _ => String::new(),
+    }
+}
+
 const LOOSE: &str = "NOT EXISTS (SELECT 1 FROM monitored_folders f \
      WHERE substr(tracks.path, 1, length(rtrim(f.path, '/')) + 1) = rtrim(f.path, '/') || '/')";
 
@@ -74,6 +91,7 @@ impl Database {
         // of failing with SQLITE_BUSY on the spot.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(schema::SCHEMA)?;
+        conn.execute_batch(net::NET_SCHEMA)?;
 
         // Migration: add rating column (ignore error if already exists)
         let _ = conn.execute_batch(
@@ -132,7 +150,12 @@ impl Database {
             );
         }
 
-        let db = Self { conn, classifier: RefCell::new(None), hide_shorter_than_ms: Cell::new(0) };
+        let db = Self {
+            conn,
+            classifier: RefCell::new(None),
+            hide_shorter_than_ms: Cell::new(0),
+            classifier_gen: Cell::new(-1),
+        };
         // Rebuilds the derived console/game table when the rules have changed.
         // Idempotent, and a no-op on every open but the first after an upgrade.
         db.ensure_classified()?;
@@ -286,7 +309,7 @@ impl Database {
         // Keep the derived console/game row in step with the track it describes.
         // Doing it here means the folder watcher stays correct one file at a
         // time, without anything ever having to rebuild the whole table.
-        self.classify_path(&track.path, &track.album, &track.codec)?;
+        self.classify_path_full(&track.path, &track.album, &track.header_game, &track.codec)?;
 
         Ok(actual_id)
     }
@@ -989,8 +1012,9 @@ impl Database {
     pub fn count_tracks_under(&self, folder: &str) -> Result<i64, DbError> {
         Ok(self.conn.query_row(
             &format!(
-                "SELECT COUNT(*) FROM tracks WHERE path LIKE ?1 || '/%'{}",
-                self.short_sql()
+                "SELECT COUNT(*) FROM tracks WHERE path LIKE ?1 || '/%'{}{}",
+                self.short_sql(),
+                mirror_exclusion(folder)
             ),
             params![folder],
             |r| r.get(0),
@@ -1103,11 +1127,12 @@ impl Database {
         } else {
             format!("{}/", folder)
         };
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT id, path, title, artist, album, album_artist, track_number, disc_number, duration_ms, sample_rate, channels, bitrate, codec, file_size, has_artwork, rating, header_game
-             FROM tracks WHERE path LIKE ?1 ESCAPE '\\'
+             FROM tracks WHERE path LIKE ?1 ESCAPE '\\'{}
              ORDER BY disc_number, track_number, title",
-        )?;
+            mirror_exclusion(folder)
+        ))?;
 
         let mut tracks = stmt
             .query_map(params![format!("{}%", like_prefix(&prefix))], |row| {

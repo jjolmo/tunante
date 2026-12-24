@@ -132,6 +132,12 @@ pub struct Classifier {
     roots: Vec<String>,
     track_overrides: HashMap<String, Override>,
     folder_overrides: HashMap<String, Override>,
+    /// Display names of network-folder mirror roots, whose own directory name
+    /// is a UUID (see `game_of`'s disc-only fallback).
+    root_names: HashMap<String, String>,
+    /// Mirror directories whose name differs from the server's (characters
+    /// illegal on this OS): normalized mirror path → remote name.
+    renamed_dirs: HashMap<String, String>,
 }
 
 /// Strip a trailing separator and any `#subsong` suffix, and unify separators.
@@ -296,7 +302,21 @@ impl Classifier {
                 .into_iter()
                 .map(|(k, v)| (normalize_path(&k), v))
                 .collect(),
+            root_names: HashMap::new(),
+            renamed_dirs: HashMap::new(),
         }
+    }
+
+    /// Teach the classifier the network folders' names: each mirror root's
+    /// display name, and the remote name of every renamed mirror directory.
+    pub fn with_net_names(
+        mut self,
+        root_names: impl IntoIterator<Item = (String, String)>,
+        renamed_dirs: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        self.root_names = root_names.into_iter().map(|(k, v)| (normalize_path(&k), v)).collect();
+        self.renamed_dirs = renamed_dirs.into_iter().map(|(k, v)| (normalize_path(&k), v)).collect();
+        self
     }
 
     /// A classifier that knows no roots and no corrections. Extension-only.
@@ -367,6 +387,22 @@ impl Classifier {
         let folder_override = self.folder_override_for(&path);
         let root = self.root_of(&path);
         let dirs = self.dirs_below_root(&path, root);
+        let shown: Vec<String>;
+        let dirs: Vec<&str> = if self.renamed_dirs.is_empty() {
+            dirs
+        } else {
+            let base = root.unwrap_or("");
+            let mut acc = base.to_string();
+            shown = dirs
+                .iter()
+                .map(|d| {
+                    acc.push('/');
+                    acc.push_str(d);
+                    self.renamed_dirs.get(&acc).cloned().unwrap_or_else(|| d.to_string())
+                })
+                .collect();
+            shown.iter().map(|s| s.as_str()).collect()
+        };
 
         let ext = if codec.trim().is_empty() {
             console::extension_of(&path)
@@ -475,7 +511,8 @@ impl Classifier {
         // folder" layout, and it is the *only* reason to name a track after the
         // root — a file loose in a console folder must not become "OST juegos".
         if had_dirs && candidates.is_empty() {
-            if let Some(base) = root.and_then(|r| r.rsplit('/').next()).filter(|b| !b.is_empty()) {
+            let named = root.and_then(|r| self.root_names.get(r)).map(|s| s.as_str());
+            if let Some(base) = named.or_else(|| root.and_then(|r| r.rsplit('/').next())).filter(|b| !b.is_empty()) {
                 return (sanitize_or_raw(base), GameSource::Folder);
             }
         }

@@ -16,6 +16,7 @@ pub mod db;
 pub mod artists;
 pub mod games;
 pub mod i18n;
+pub mod netroot;
 #[cfg(feature = "dsp")]
 pub mod dsp;
 pub mod queue;
