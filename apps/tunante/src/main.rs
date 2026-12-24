@@ -66,6 +66,7 @@ mod picker;
 mod netlink;
 mod netsetup;
 mod netui;
+mod netview;
 mod player;
 mod single;
 mod store;
@@ -525,6 +526,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Rc::new(db);
     // Network sources: add/edit/remove, refreshes and pins (netui.rs).
     let netui = Rc::new(netui::NetUi::new(net.as_ref(), &dbfile));
+    netview::install(netui.clone(), &db);
 
     if let Some(n) = fake_rows {
         rows_model.set_vec(generated_rows(n));
@@ -3116,6 +3118,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let folders_model = Rc::new(VecModel::from(Vec::<FolderRow>::new()));
     ui.set_library_folders(ModelRc::from(folders_model.clone()));
     refresh_library_folders(&db, &folders_model);
+    // Network folders: the `Net` global and its callbacks (netview.rs).
+    let net_ctx = Rc::new(netview::Ctx {
+        ui: ui.as_weak(),
+        db: db.clone(),
+        netui: netui.clone(),
+        net: net.clone(),
+        player: player.clone(),
+        tree: tree.clone(),
+        views: views.clone(),
+        table_state: table_state.clone(),
+        table_model: table_model.clone(),
+        columns_model: columns_model.clone(),
+        choices_model: choices_model.clone(),
+        pinned_model: pinned_model.clone(),
+        library_dirty: library_dirty.clone(),
+    });
+    netview::wire(&ui, net_ctx.clone());
     let consoles_side = Rc::new(VecModel::from(Vec::<PlaylistRow>::new()));
     ui.set_sidebar_consoles(ModelRc::from(consoles_side.clone()));
     {
@@ -6156,6 +6175,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let scan_quiet_t = scan_quiet.clone();
         let start_scan_t = start_scan.clone();
         let netui_t = netui.clone();
+        let net_ctx_t = net_ctx.clone();
         /// How long after the window opens the startup scan begins, in 500 ms
         /// ticks. The first seconds belong to the window — models, covers, the
         /// session being resumed — and a walk of a large folder competing with
@@ -6197,6 +6217,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Network sources: reconnects, automatic refreshes, and what
                 // their workers finished.
                 let net_tick = netui_t.tick(&db);
+                {
+                    let scope = match &table_state.borrow().scope {
+                        Scope::Folder(p) | Scope::Tree(p) => Some(p.clone()),
+                        _ => None,
+                    };
+                    netview::tick(&ui, &net_ctx_t, &net_tick, scope.as_deref());
+                }
                 if net_tick.library_changed {
                     library_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -6614,6 +6641,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let mut guard = player.borrow_mut();
                 let Some(p) = guard.as_mut() else { return };
+
+                // Remote tracks: the transport's note, and the ones skipped
+                // because they could not be fetched.
+                netview::now_note(&ui, &ui.get_now_path(), p.loading(), p.loading_progress());
+                if let Some(t) = p.take_toast() {
+                    ui.set_error_toast(SharedString::from(t));
+                    ui.set_error_toast_age(0);
+                }
 
                 // Anything the lock screen or a headset button asked for.
                 while let Ok(cmd) = mpris_rx.try_recv() {
@@ -7993,13 +8028,19 @@ fn follow_library(
 
 fn to_ui_rows(rows: &[library::Row]) -> Vec<LibraryRow> {
     rows.iter()
-        .map(|r| LibraryRow {
-            title: SharedString::from(r.label.as_str()),
-            subtitle: SharedString::from(r.detail.as_str()),
-            depth: r.depth as i32,
-            is_folder: r.is_folder,
-            expanded: r.expanded,
-            path: SharedString::from(r.path.as_str()),
+        .map(|r| {
+            let (kind, state, state_text) = netview::library_state(&r.path, r.depth, r.is_folder);
+            LibraryRow {
+                title: SharedString::from(r.label.as_str()),
+                subtitle: SharedString::from(r.detail.as_str()),
+                depth: r.depth as i32,
+                is_folder: r.is_folder,
+                expanded: r.expanded,
+                path: SharedString::from(r.path.as_str()),
+                kind,
+                state,
+                state_text: SharedString::from(state_text),
+            }
         })
         .collect()
 }
@@ -8762,6 +8803,7 @@ const TABLE_COLUMNS: &[ColumnDef] = &[
     ColumnDef { key: "channels", label: "Canales", fraction: 0.9, right: true },
     ColumnDef { key: "size", label: "Tamaño", fraction: 1.0, right: true },
     ColumnDef { key: "path", label: "Ruta", fraction: 3.4, right: false },
+    ColumnDef { key: "net", label: "Red", fraction: 1.1, right: false },
 ];
 
 const DEFAULT_COLUMNS: &str = "playing,n,title,artist,game,console,stars,duration";
@@ -9014,7 +9056,12 @@ fn open_scope_in_table(
 /// The sidebar's pinned folders, re-read whole: the list is short and the
 /// database is the one truth about it.
 fn refresh_pinned(db: &Database, model: &VecModel<PinnedRow>) {
-    let row = |id: String, path: &str, removable: bool| PinnedRow {
+    let row = |id: String, path: &str, removable: bool| {
+        let (kind, state, state_text) = netview::pinned_state(path);
+        PinnedRow {
+        kind,
+        state,
+        state_text: SharedString::from(state_text),
         name: SharedString::from(netui::folder_name(db, path).unwrap_or_else(|| {
             std::path::Path::new(path)
                 .file_name()
@@ -9028,6 +9075,7 @@ fn refresh_pinned(db: &Database, model: &VecModel<PinnedRow>) {
         ),
         id: SharedString::from(id),
         removable,
+        }
     };
     // The library's roots first (they leave through Ajustes, never from
     // here), then the pinned folders with their hover ✕ — the old
@@ -9272,6 +9320,7 @@ fn sort_table_tracks(st: &TableState, tracks: &mut Vec<tunante_core::db::models:
         "bitrate" => tracks.sort_by_key(|t| t.bitrate.unwrap_or(0)),
         "size" => tracks.sort_by_key(|t| t.file_size),
         "path" => tracks.sort_by(|a, b| a.path.cmp(&b.path)),
+        "net" => tracks.sort_by_cached_key(|t| netview::cell(&t.path).0),
         _ => tracks.sort_by(|a, b| library::plegar(&a.title).cmp(&library::plegar(&b.title))),
     }
     if !st.asc {
@@ -9365,7 +9414,12 @@ fn rebuild_table(st: &mut TableState, model: &VecModel<TableRow>) {
     model.set_vec(
         tracks
             .iter()
-            .map(|t| TableRow {
+            .map(|t| {
+                let (net, net_text, dim) = netview::cell(&t.path);
+                TableRow {
+                net,
+                net_text,
+                dim,
                 cells: ModelRc::new(VecModel::from(
                     st.visible
                         .iter()
@@ -9388,6 +9442,7 @@ fn rebuild_table(st: &mut TableState, model: &VecModel<TableRow>) {
                     lines.push(t.path.clone());
                     lines.join("\n")
                 }),
+                }
             })
             .collect::<Vec<_>>(),
     );
@@ -10108,6 +10163,9 @@ fn generated_rows(n: usize) -> Vec<LibraryRow> {
                 is_folder,
                 expanded: is_folder && i % 24 == 0,
                 path: SharedString::new(),
+                kind: 0,
+                state: 0,
+                state_text: SharedString::new(),
             }
         })
         .collect()

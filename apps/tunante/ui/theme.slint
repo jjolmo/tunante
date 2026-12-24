@@ -1,5 +1,5 @@
 // Tunante's palette, carried over from the desktop app's src/app.css so the two
-// look like the same program. Thirteen tokens, dark and light.
+// look like the same program. Dark and light pairs.
 //
 // Keep this the single source of colour: no literal `#rrggbb` anywhere else in
 // the UI. Re-theming then means editing one file.
@@ -37,6 +37,11 @@ export global Theme {
     // not lost.
     out property <color> warning-bg:     #fff4ce.mix(#4a3a10, 1 - t);
     out property <color> warning-fg:     #6b5200.mix(#f0c674, 1 - t);
+    // Network sources: connected, and failed (auth, host key, certificate).
+    out property <color> ok-fg:          #2e7d32.mix(#6fbf73, 1 - t);
+    out property <color> ok-bg:          #e3f2e4.mix(#1f3a24, 1 - t);
+    out property <color> error-fg:       #c0392b.mix(#e5806b, 1 - t);
+    out property <color> error-bg:       #fde8e4.mix(#4a1f1a, 1 - t);
 
     // A finger is not a mouse pointer. Nothing interactive goes below this.
     out property <length> touch-target: 48px;

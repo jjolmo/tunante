@@ -13,6 +13,7 @@ import { Artwork, TrackInfo, RoundButton, SeekBar, MetadataSheet, ConvertSheet, 
 import { LibraryTab, QueueTab, SettingsTab } from "tabs.slint";
 import { TrackTable } from "table.slint";
 import { DesktopSettings } from "settings.slint";
+import { Net, SourceIcon } from "net.slint";
 
 // A transport button drawn with the app's own SVG icons — the glyphs the
 // old desktop shipped, tinted by state. Text glyphs came from whatever font
@@ -892,8 +893,10 @@ export component DesktopShell inherits Rectangle {
                     }
                     if key == "folders": VerticalLayout {
                         spacing: 2px;
-                    if si > 0 && root.show-folders && root.pinned-folders.length > 0: Rectangle { height: Theme.compact ? 2px : Theme.gap; }
-                    if root.show-folders && root.pinned-folders.length > 0: SectionHeader {
+                    // Shown with no folders too while network folders work:
+                    // its "＋ Carpeta de red…" is the sidebar's way in.
+                    if si > 0 && root.show-folders && (root.pinned-folders.length > 0 || Net.available): Rectangle { height: Theme.compact ? 2px : Theme.gap; }
+                    if root.show-folders && (root.pinned-folders.length > 0 || Net.available): SectionHeader {
                         title: @tr("Carpetas");
                         draggable: true;
                         drag-started => { root.sec-src = si; root.sec-drop = -1; root.sec-drag-active = false; }
@@ -914,11 +917,13 @@ export component DesktopShell inherits Rectangle {
                         }
                         collapsed <=> root.collapse-carpetas;
                     }
-                    for pf in (root.show-folders && !root.collapse-carpetas) ? root.pinned-folders : []: Rectangle {
+                    for pf in (root.show-folders && !root.collapse-carpetas) ? root.pinned-folders : []: pfr := Rectangle {
                         height: Theme.compact ? 26px : 34px;
                         // Where the right-click landed, for the menu below.
                         property <length> menu-x;
                         property <length> menu-y;
+                        // A source's "Quitar" asks twice, like ArmedPush.
+                        property <bool> remove-armed;
                         background: root.centre == 0 && root.table-scope-kind == "folder"
                             && root.table-folder-id == pf.id
                             ? Theme.bg-selected
@@ -928,8 +933,12 @@ export component DesktopShell inherits Rectangle {
                         // stays clickable on top of it.
                         pft := TouchArea {
                             clicked => {
-                                root.centre = 0;
-                                root.folder-opened(pf.id);
+                                if (pf.kind == 1 && pf.state == 4) {
+                                    Net.open-edit(pf.id);
+                                } else {
+                                    root.centre = 0;
+                                    root.folder-opened(pf.id);
+                                }
                             }
                             double-clicked => { root.folder-played(pf.id); }
                             pointer-event(ev) => {
@@ -941,6 +950,7 @@ export component DesktopShell inherits Rectangle {
                                     && ev.button == PointerEventButton.right) {
                                     parent.menu-x = self.mouse-x;
                                     parent.menu-y = self.mouse-y;
+                                    parent.remove-armed = false;
                                     pfmenu.show();
                                 }
                             }
@@ -972,13 +982,46 @@ export component DesktopShell inherits Rectangle {
                                         chosen => { root.folder-played(pf.id); pfmenu.close(); }
                                     }
                                     MenuDivider {}
-                                    MenuRow {
+                                    if pf.kind == 0: MenuRow {
                                         label: @tr("Abrir en el gestor de archivos");
                                         chosen => { root.folder-revealed(pf.id); pfmenu.close(); }
                                     }
-                                    MenuRow {
+                                    if pf.kind == 0: MenuRow {
                                         label: @tr("Quitar de aquí");
                                         chosen => { root.folder-unpinned(pf.id); pfmenu.close(); }
+                                    }
+                                    if pf.kind == 1: MenuRow {
+                                        label: pf.state == 3 ? @tr("Reintentar") : @tr("Actualizar");
+                                        chosen => {
+                                            if (pf.state == 3) { Net.retry(pf.id); } else { Net.refresh(pf.id); }
+                                            pfmenu.close();
+                                        }
+                                    }
+                                    if pf.kind == 1: MenuRow {
+                                        label: @tr("Guardar sin conexión");
+                                        chosen => { Net.keep-offline(pf.id); pfmenu.close(); }
+                                    }
+                                    if pf.kind == 1: MenuRow {
+                                        label: @tr("Editar conexión…");
+                                        chosen => { Net.open-edit(pf.id); pfmenu.close(); }
+                                    }
+                                    if pf.kind == 1: MenuRow {
+                                        label: @tr("Vaciar caché de esta carpeta");
+                                        chosen => { Net.clear-source(pf.id); pfmenu.close(); }
+                                    }
+                                    if pf.kind == 1: MenuDivider {}
+                                    if pf.kind == 1: MenuRow {
+                                        label: pfr.remove-armed
+                                            ? @tr("¿Quitar «{}»? Pulsa otra vez", pf.name) : @tr("Quitar");
+                                        danger: pfr.remove-armed;
+                                        chosen => {
+                                            if (pfr.remove-armed) {
+                                                Net.remove(pf.id);
+                                                pfmenu.close();
+                                            } else {
+                                                pfr.remove-armed = true;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -986,15 +1029,33 @@ export component DesktopShell inherits Rectangle {
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 8px;
+                            spacing: 8px;
+                            if pf.kind == 1: SourceIcon {
+                                y: (parent.height - self.height) / 2;
+                                state: pf.state;
+                            }
                             Text {
                                 text: pf.name;
-                                color: Theme.text-primary;
+                                color: pf.kind == 1 && pf.state == 3 ? Theme.text-secondary : Theme.text-primary;
                                 font-size: Theme.font-body;
                                 vertical-alignment: center;
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
-                            if (!pft.has-hover || !pf.removable) && pf.count != "": Text {
+                            if pf.kind == 1 && pf.state == 1: Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: Theme.ok-fg;
+                            }
+                            if pf.kind == 1 && pf.state > 1: Text {
+                                text: pf.state-text;
+                                color: Net.state-color(pf.state);
+                                font-size: Theme.font-small;
+                                vertical-alignment: center;
+                            }
+                            if (!pft.has-hover || !pf.removable) && pf.count != "" && (pf.kind == 0 || pf.state == 1): Text {
                                 text: pf.count;
                                 color: Theme.text-muted;
                                 font-size: Theme.font-small;
@@ -1015,6 +1076,22 @@ export component DesktopShell inherits Rectangle {
                                 }
                             }
                         }
+                    }
+                    if root.show-folders && !root.collapse-carpetas && Net.available: Rectangle {
+                        height: Theme.compact ? 26px : 34px;
+                        border-radius: 6px;
+                        background: nft.has-hover ? Theme.bg-hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            Text {
+                                text: "＋ " + @tr("Carpeta de red…");
+                                color: nft.has-hover ? Theme.text-primary : Theme.text-secondary;
+                                font-size: Theme.font-body;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        nft := TouchArea { clicked => { Net.open-add(); } }
                     }
 
                     }
@@ -1606,7 +1683,8 @@ export component DesktopShell inherits Rectangle {
                                 height: Theme.font-body + 2px;
                             }
                             Marquee {
-                                text: root.now-album;
+                                text: Net.now-note == "" ? root.now-album
+                                    : (root.now-album == "" ? Net.now-note : root.now-album + " · " + Net.now-note);
                                 text-color: Theme.text-muted;
                                 font-size: Theme.font-small;
                                 height: Theme.font-small + 2px;

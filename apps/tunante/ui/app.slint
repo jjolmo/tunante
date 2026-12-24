@@ -28,6 +28,11 @@ export { Theme }
 // here so `include_modules!()` generates its Rust type alongside AppWindow's.
 import { VolumeOsd } from "volume.slint";
 export { VolumeOsd }
+// Network folders' shared state; Rust fills it through ui.global::<Net>().
+import { Net, NetSource } from "net.slint";
+export { Net, NetSource }
+import { NetSourceDialog } from "settings.slint";
+import { NetSourceSheet } from "widgets.slint";
 
 // The update prompt's button. Deliberately a copy of `Push` in
 // settings.slint rather than an export of it: that one belongs to the
@@ -1168,7 +1173,8 @@ export component AppWindow inherits Window {
                         art-fit: root.cover-fit;
                         title: root.now-title;
                         artist: root.now-artist;
-                        album: root.now-album;
+                        album: Net.now-note == "" ? root.now-album
+                            : (root.now-album == "" ? Net.now-note : root.now-album + " · " + Net.now-note);
                         art: root.now-art;
                         backdrop: root.now-backdrop;
                         prev-title: root.prev-title;
@@ -1593,6 +1599,9 @@ export component AppWindow inherits Window {
         picked(i) => { root.pick-output(i); }
         cancelled => { root.output-picking = false; }
     }
+
+    if Net.dialog-open && root.desktop: NetSourceDialog {}
+    if Net.dialog-open && !root.desktop: NetSourceSheet {}
 
     if root.error-toast != "": Rectangle {
         x: root.width - self.width - 16px;

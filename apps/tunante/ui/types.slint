@@ -35,6 +35,12 @@ export struct LibraryRow {
     // The file or folder this row stands for, so Rust can act on a tap without
     // the UI having to keep a parallel index.
     path: string,
+    /// 0 local · 1 a network source's root · 2 a folder or track inside one.
+    kind: int,
+    /// Source rows: 1 online · 2 busy · 3 offline · 4 error. Remote folders
+    /// and tracks: the cache's word for them ("en caché", "guardado").
+    state: int,
+    state-text: string,
 }
 
 export struct QueueRow {
@@ -99,6 +105,11 @@ export struct PinnedRow {
     /// Pinned folders can be unpinned from here; library roots cannot —
     /// they leave through Ajustes, where removal prunes tracks.
     removable: bool,
+    /// 0 local folder · 1 network source.
+    kind: int,
+    /// 0 none · 1 online · 2 busy · 3 offline · 4 error
+    state: int,
+    state-text: string,
 }
 
 export struct TableColumn {
@@ -121,6 +132,12 @@ export struct TableRow {
     /// The whole story for the hover tooltip — every cell ends up elided at
     /// some width, and re-deriving this in slint is exactly what rows never do.
     tip: string,
+    /// Offline and not cached: it cannot play now.
+    dim: bool,
+    /// 0 local · 1 remote · 2 queued · 3 downloading · 4 cached · 5 kept
+    /// offline · 6 unavailable
+    net: int,
+    net-text: string,
 }
 
 /// A row of the column chooser: every column the catalog knows, ticked or not.

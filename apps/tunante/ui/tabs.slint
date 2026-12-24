@@ -4,6 +4,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, Fmt } from "theme.slint";
 import { GridCell, GridLine, LibraryRow, QueueRow, PlaylistRow, FolderRow, ShortcutRow } from "types.slint";
+import { Net, SourceIcon, StateChip, OfflineBanner } from "net.slint";
 import { SwipeRow, TabButton, TabSwitcher, Artwork, MiniPlayer, SeekBar, TimeRow, RoundButton, TrackInfo, Transport, SettingRow, MenuAction, ConsoleArt, GridItem, ModeTab, NameSheet, DbSliderRow, ArmedRow, FolderIcon, MenuRow, MenuDivider } from "widgets.slint";
 
 export component SettingsTab inherits Rectangle {
@@ -507,6 +508,102 @@ export component SettingsTab inherits Rectangle {
             label: @tr("Limpiar caché de carátulas");
             value: root.clear-cache-label;
             clicked => { root.clear-cover-cache(); }
+        }
+
+        if Net.available: Rectangle { height: 1px; background: Theme.border; }
+        if Net.available: Text {
+            text: @tr("Carpetas de red");
+            color: Theme.text-secondary;
+            font-size: Theme.font-small;
+            x: Theme.gap;
+        }
+        for ns in Net.available ? Net.sources : []: Rectangle {
+            height: 52px;
+            background: nst.has-hover ? Theme.bg-hover : transparent;
+            nst := TouchArea { clicked => { Net.open-edit(ns.id); } }
+            HorizontalLayout {
+                padding-left: Theme.gap;
+                padding-right: 4px;
+                spacing: Theme.gap;
+                SourceIcon {
+                    y: (parent.height - self.height) / 2;
+                    width: 18px;
+                    height: 18px;
+                    state: ns.state;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: ns.name; color: Theme.text-primary; font-size: Theme.font-body; overflow: elide; }
+                    Text { text: ns.sub; color: Theme.text-muted; font-size: Theme.font-small; overflow: elide; }
+                }
+                StateChip {
+                    y: (parent.height - self.height) / 2;
+                    state: ns.state;
+                    text: ns.state == 4 ? @tr("error") : ns.state-text;
+                }
+                ArmedRow {
+                    y: (parent.height - self.height) / 2;
+                    width: 44px;
+                    label: "×";
+                    armed-label: "?";
+                    fired => { Net.remove(ns.id); }
+                }
+            }
+        }
+        if Net.available: SettingRow {
+            label: @tr("Añadir carpeta de red");
+            value: "＋";
+            clicked => { Net.open-add(); }
+        }
+        if Net.available: Text {
+            text: @tr("Caché");
+            color: Theme.text-secondary;
+            font-size: Theme.font-small;
+            x: Theme.gap;
+        }
+        if Net.available: HorizontalLayout {
+            padding-left: Theme.gap;
+            padding-right: Theme.gap;
+            Text {
+                text: Net.usage-line;
+                color: Theme.text-secondary;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+        }
+        if Net.available: SettingRow {
+            label: @tr("Tamaño máximo");
+            value: Net.cap-label(Net.cap-mb);
+            clicked => {
+                Net.set-cap(Net.cap-mb == 1024 ? "2048" : (Net.cap-mb == 2048 ? "5120"
+                    : (Net.cap-mb == 5120 ? "10240" : (Net.cap-mb == 10240 ? "20480"
+                    : (Net.cap-mb == 20480 ? "51200" : (Net.cap-mb == 51200 ? "0" : "1024"))))));
+            }
+        }
+        if Net.available: SettingRow {
+            label: @tr("Precargar las siguientes");
+            value: Net.prefetch == 0 ? @tr("ninguna") : (Net.prefetch == 1 ? @tr("1 pista") : @tr("{} pistas", Net.prefetch));
+            clicked => { Net.set-prefetch(Net.prefetch >= 10 ? "0" : (Net.prefetch + 1)); }
+        }
+        if Net.available: SettingRow {
+            label: @tr("Indexar en segundo plano");
+            value: Net.background ? @tr("sí") : @tr("no");
+            highlighted: Net.background;
+            clicked => { Net.toggle-background(); }
+        }
+        if Net.available: SettingRow {
+            label: @tr("Comprobar cambios");
+            value: Net.refresh-min == 0 ? @tr("nunca") : @tr("cada {}", Net.refresh-label(Net.refresh-min));
+            clicked => {
+                Net.set-refresh(Net.refresh-min == 0 ? "15" : (Net.refresh-min == 15 ? "60"
+                    : (Net.refresh-min == 60 ? "360" : "0")));
+            }
+        }
+        if Net.available: ArmedRow {
+            label: @tr("Vaciar caché (conserva lo guardado)");
+            armed-label: @tr("¿Vaciar la caché?");
+            fired => { Net.clear-cache(); }
         }
 
         Rectangle { height: 1px; background: Theme.border; }
@@ -1195,6 +1292,10 @@ export component LibraryTab inherits Rectangle {
     in property <int> reveal-tick;
     property <string> menu-name;
     property <bool> menu-is-folder;
+    // The held row lives on a network source: no file manager, and it can be
+    // kept offline.
+    property <bool> menu-remote;
+    property <bool> menu-pinned;
     callback enqueue-path(string, bool);
     callback play-path(string);
     callback open-path(string);
@@ -1554,6 +1655,7 @@ export component LibraryTab inherits Rectangle {
                             // Una tarjeta siempre es un contenedor: un disco o
                             // una consola. Nunca es una pista suelta.
                             root.menu-is-folder = true;
+                            root.menu-remote = false;
                         }
                     }
                 }
@@ -1562,6 +1664,17 @@ export component LibraryTab inherits Rectangle {
 
         // El árbol y, con las mismas filas, las pistas de una lista abierta: una
         // pista se dibuja igual venga de donde venga, así que esto no se duplica.
+        // A network source in the tree is offline: say what still plays.
+        if !root.grid && !root.showing-playlists && Net.tree-offline-id != "": Rectangle {
+            height: ob.preferred-height + 8px;
+            ob := OfflineBanner {
+                x: Theme.gap;
+                width: parent.width - Theme.gap * 2;
+                text: Net.tree-offline-text;
+                retry-text: Net.tree-offline-retry;
+                retry => { Net.retry(Net.tree-offline-id); }
+            }
+        }
         if !root.grid && !root.showing-playlists: ListView {
             // A local mirror of the tick, so its change is observed here, in
             // the one scope that may write this list's viewport.
@@ -1605,6 +1718,8 @@ export component LibraryTab inherits Rectangle {
                     root.menu-path = row.path;
                     root.menu-name = row.title;
                     root.menu-is-folder = row.is-folder;
+                    root.menu-remote = row.kind > 0;
+                    root.menu-pinned = row.kind == 2 && row.state == 5;
                 }
                 context-menu(mx, my) => {
                     if (root.native-menu) {
@@ -1690,9 +1805,13 @@ export component LibraryTab inherits Rectangle {
                         width: 14px;
                         vertical-alignment: center;
                     }
-                    if row.is-folder: Rectangle {
+                    if row.is-folder && row.kind != 1: Rectangle {
                         width: 18px;
                         FolderIcon { size: 16px; ink: row.expanded ? Theme.text-secondary : Theme.text-muted; }
+                    }
+                    if row.kind == 1: Rectangle {
+                        width: 18px;
+                        SourceIcon { width: 16px; height: 16px; state: row.state; }
                     }
                     if !row.is-folder: Text {
                         text: "♪";
@@ -1702,7 +1821,9 @@ export component LibraryTab inherits Rectangle {
                     }
                     Text {
                         text: row.title;
-                        color: Theme.text-primary;
+                        // Offline, not kept here: it is skipped, so it reads dim.
+                        color: (row.kind == 1 && row.state == 3) || (row.kind == 2 && row.state == 6)
+                            ? Theme.text-muted : Theme.text-primary;
                         font-size: Theme.font-body;
                         vertical-alignment: center;
                         overflow: elide;
@@ -1718,6 +1839,18 @@ export component LibraryTab inherits Rectangle {
                         font-size: Theme.font-small;
                         vertical-alignment: center;
                         horizontal-alignment: right;
+                    }
+                    if row.kind == 1: StateChip {
+                        y: (parent.height - self.height) / 2;
+                        state: row.state;
+                        text: row.state-text;
+                    }
+                    if row.kind == 2 && row.state-text != "": Text {
+                        text: row.state-text;
+                        color: row.state == 2 || row.state == 3 ? Theme.warning-fg
+                            : (row.state == 4 || row.state == 5 ? Theme.accent : Theme.text-muted);
+                        font-size: Theme.font-small;
+                        vertical-alignment: center;
                     }
 
                     // El asa de reordenar, sólo dentro de una lista.
@@ -1935,7 +2068,23 @@ export component LibraryTab inherits Rectangle {
                         root.menu-path = "";
                     }
                 }
-                if root.menu-is-folder: MenuAction {
+                if root.menu-remote && !root.menu-pinned: MenuAction {
+                    glyph: "⤓";
+                    label: @tr("Guardar sin conexión");
+                    clicked => {
+                        if (root.menu-is-folder) { Net.pin-folder(root.menu-path); } else { Net.pin-track(root.menu-path); }
+                        root.menu-path = "";
+                    }
+                }
+                if root.menu-remote && root.menu-pinned: MenuAction {
+                    glyph: "⤓";
+                    label: @tr("Quitar de sin conexión");
+                    clicked => {
+                        if (root.menu-is-folder) { Net.unpin-folder(root.menu-path); } else { Net.unpin-track(root.menu-path); }
+                        root.menu-path = "";
+                    }
+                }
+                if root.menu-is-folder && !root.menu-remote: MenuAction {
                     folder: true;
                     label: @tr("Abrir en el gestor de archivos");
                     clicked => {

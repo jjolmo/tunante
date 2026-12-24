@@ -3,15 +3,12 @@
 //! draining from the 500 ms timer. Without the `net` feature every call is a
 //! no-op with the same signature.
 
-// API for the network-folder screens; parts stay unused until they are wired.
-#![allow(dead_code, unused_imports)]
-
 use std::path::Path;
 
 use tunante_core::db::Database;
-pub use tunante_helper::netops::{HeldView, OpsEvent, SourceForm, SourceSaved, SourceView, StateKind, TestResult};
+pub use tunante_helper::netops::{SourceForm, SourceSaved, SourceView, StateKind, TestResult};
 
-use crate::netlink::NetCache;
+use crate::netlink::{FileStatus, NetCache};
 
 /// What the timer should do after [`NetUi::tick`].
 #[derive(Debug, Default)]
@@ -77,6 +74,17 @@ pub fn set_refresh_min(db: &Database, minutes: u64) {
     let _ = db.set_setting("net.refresh_min", &minutes.to_string());
 }
 
+/// "Indexar en segundo plano": whether indexing and prefetch may download.
+pub fn set_background(db: &Database, net: Option<&NetCache>, on: bool) {
+    let _ = db.set_setting("net.background", if on { "1" } else { "0" });
+    #[cfg(feature = "net")]
+    if let Some(n) = net {
+        n.set_background_allowed(on);
+    }
+    #[cfg(not(feature = "net"))]
+    let _ = net;
+}
+
 #[cfg(feature = "net")]
 pub use real::NetUi;
 #[cfg(not(feature = "net"))]
@@ -89,7 +97,7 @@ mod real {
     use std::time::Duration;
 
     use tunante_core::db::Database;
-    use tunante_helper::netops::{self, NetOps};
+    use tunante_helper::netops::{self, NetOps, OpsEvent};
 
     use super::*;
 
@@ -161,21 +169,11 @@ mod real {
             }
         }
 
-        pub fn cancel_refresh(&self, id: &str) {
-            if let Some(o) = &self.ops {
-                o.cancel_refresh(id);
-            }
-        }
-
         /// "Reintentar": reconnect now, then refresh.
         pub fn retry(&self, id: &str) {
             if let Some(o) = &self.ops {
                 o.retry(id);
             }
-        }
-
-        pub fn held_dirs(&self, id: &str) -> Vec<HeldView> {
-            self.ops.as_ref().map(|o| o.held_dirs(id)).unwrap_or_default()
         }
 
         pub fn confirm_remove_held(&self, db: &Database, id: &str) -> Result<usize, String> {
@@ -192,10 +190,6 @@ mod real {
             if let Some(o) = &self.ops {
                 o.unpin_track(path);
             }
-        }
-
-        pub fn is_track_pinned(&self, path: &str) -> bool {
-            self.ops.as_ref().is_some_and(|o| o.is_track_pinned(path))
         }
 
         /// `dir` is a mirror folder path, or a source's mirror root.
@@ -237,6 +231,33 @@ mod real {
         /// (cached bytes, of which pinned, cap bytes; 0 = no cap).
         pub fn usage(&self) -> (u64, u64, u64) {
             self.ops.as_ref().map(|o| o.usage()).unwrap_or((0, 0, 0))
+        }
+
+        /// Seconds until an offline source is tried again.
+        pub fn retry_in(&self, id: &str) -> Option<u64> {
+            self.ops.as_ref()?.cache().retry_in(id)
+        }
+
+        /// Files downloading right now.
+        pub fn downloading(&self) -> usize {
+            self.ops.as_ref().map(|o| o.cache().downloading()).unwrap_or(0)
+        }
+
+        pub fn file_status(&self, path: &str) -> FileStatus {
+            match &self.ops {
+                Some(o) if o.cache().is_mirror_path(path) => o.cache().file_status(path),
+                _ => FileStatus::Local,
+            }
+        }
+
+        /// The source a mirror path belongs to.
+        pub fn source_of(&self, path: &str) -> Option<String> {
+            self.ops.as_ref()?.cache().source_of(path)
+        }
+
+        /// Where the cache lives, for "Abrir carpeta".
+        pub fn cache_dir(&self) -> Option<std::path::PathBuf> {
+            self.ops.as_ref().map(|o| o.cache().root().to_path_buf())
         }
 
         /// From the 500 ms timer.
@@ -310,19 +331,12 @@ mod stub {
         }
         pub fn start_test(&self, _: SourceForm) {}
         pub fn refresh_source(&self, _: &str) {}
-        pub fn cancel_refresh(&self, _: &str) {}
         pub fn retry(&self, _: &str) {}
-        pub fn held_dirs(&self, _: &str) -> Vec<HeldView> {
-            Vec::new()
-        }
         pub fn confirm_remove_held(&self, _: &Database, _: &str) -> Result<usize, String> {
             Err(unavailable())
         }
         pub fn pin_track(&self, _: &str) {}
         pub fn unpin_track(&self, _: &str) {}
-        pub fn is_track_pinned(&self, _: &str) -> bool {
-            false
-        }
         pub fn pin_folder(&self, _: &str) {}
         pub fn unpin_folder(&self, _: &str) {}
         pub fn is_folder_pinned(&self, _: &str) -> bool {
@@ -333,6 +347,21 @@ mod stub {
         pub fn clear_source_cache(&self, _: &str) {}
         pub fn usage(&self) -> (u64, u64, u64) {
             (0, 0, 0)
+        }
+        pub fn retry_in(&self, _: &str) -> Option<u64> {
+            None
+        }
+        pub fn downloading(&self) -> usize {
+            0
+        }
+        pub fn file_status(&self, _: &str) -> FileStatus {
+            FileStatus::Local
+        }
+        pub fn source_of(&self, _: &str) -> Option<String> {
+            None
+        }
+        pub fn cache_dir(&self) -> Option<std::path::PathBuf> {
+            None
         }
         pub fn tick(&self, _: &Database) -> NetTick {
             NetTick::default()

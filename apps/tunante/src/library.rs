@@ -162,7 +162,9 @@ impl Tree {
     /// "Musica — 1384 pistas" in an otherwise empty screen, which reads as
     /// broken: there is nothing to scroll and no hint that tapping does
     /// anything. Opening the roots costs one query and shows the collection.
-    pub fn new(roots: Vec<PathBuf>) -> Self {
+    pub fn new(mut roots: Vec<PathBuf>) -> Self {
+        // Network sources first, as the phone's Árbol lists them.
+        roots.sort_by_key(|r| !tunante_core::netroot::is_in_mirror(r));
         let expanded = roots
             .iter()
             .map(|r| r.to_string_lossy().to_string())

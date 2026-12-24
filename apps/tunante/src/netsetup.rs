@@ -23,6 +23,10 @@ pub fn prefetch_setting(db: &Database) -> usize {
     db.get_setting("net.prefetch").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(3)
 }
 
+pub fn background_setting(db: &Database) -> bool {
+    db.get_setting("net.background").ok().flatten().map(|v| v != "0").unwrap_or(true)
+}
+
 pub fn refresh_minutes(db: &Database) -> u64 {
     db.get_setting("net.refresh_min").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(60)
 }
@@ -37,6 +41,7 @@ pub fn start(dbfile: &Path, db: &Database) -> Option<NetCache> {
     match NetCache::start(dbfile, root) {
         Ok(c) => {
             c.set_cap_bytes(cap_setting(db) * 1024 * 1024);
+            c.set_background_allowed(background_setting(db));
             Some(c)
         }
         Err(e) => {

@@ -1,0 +1,252 @@
+// Network folders (WebDAV/SFTP): the state every screen shares, as one global
+// so the sidebar, the table, Ajustes and the phone shell read the same values
+// without threading them through every shell. Rust fills it (netview.rs).
+
+import { Theme } from "theme.slint";
+
+/// A network source as the lists show it.
+export struct NetSource {
+    id: string,
+    name: string,
+    /// "webdav · nas.local/música/vgm"
+    sub: string,
+    /// 1 online · 2 connecting/indexing · 3 offline · 4 error
+    state: int,
+    state-text: string,
+    count: string,
+}
+
+export global Net {
+    /// The cache started: network folders work in this run.
+    in property <bool> available;
+    in property <[NetSource]> sources;
+
+    // --- Add / edit dialog ---------------------------------------------
+    in-out property <bool> dialog-open;
+    /// "" while adding.
+    in-out property <string> editing-id;
+    in-out property <bool> sftp;
+    in-out property <string> name;
+    /// WebDAV: the full URL, path included.
+    in-out property <string> url;
+    /// SFTP: server, port and remote folder.
+    in-out property <string> host;
+    in-out property <string> port: "22";
+    in-out property <string> folder;
+    in-out property <string> user;
+    in-out property <string> password;
+    in-out property <bool> remember: true;
+    /// 0 password · 1 private key · 2 SSH agent
+    in-out property <int> auth;
+    in-out property <string> key-path;
+    in-out property <string> passphrase;
+    in-out property <bool> allow-http;
+    in property <bool> secrets-to-file;
+    in property <bool> testing;
+    /// A test passed with the fields as they are now.
+    in property <bool> tested-ok;
+    in property <string> test-message;
+    in property <bool> test-failed;
+    in property <bool> trust-needed;
+    in property <bool> trust-changed;
+    in property <string> trust-title;
+    in property <string> trust-note;
+    in property <string> trust-fp;
+    in property <string> dialog-error;
+    callback open-add();
+    callback open-edit(string);
+    /// Any field changed: the last test no longer vouches for the form.
+    callback form-edited();
+    callback test();
+    callback trust();
+    callback distrust();
+    callback save();
+    callback close-dialog();
+    callback pick-key();
+
+    // --- Per source ----------------------------------------------------
+    callback refresh(string);
+    callback retry(string);
+    callback keep-offline(string);
+    callback clear-source(string);
+    callback remove(string);
+    callback confirm-held(string);
+
+    // --- Per path (tracks and folders inside a source) -----------------
+    callback pin-track(string);
+    callback unpin-track(string);
+    callback fetch-folder(string);
+    callback pin-folder(string);
+    callback unpin-folder(string);
+
+    // --- Cache settings ------------------------------------------------
+    in property <string> usage-cached;
+    in property <string> usage-pinned;
+    in property <string> usage-free;
+    in property <float> cached-frac;
+    in property <float> pinned-frac;
+    /// One line for the phone: "1,3 GB de 2 GB · 410 MB guardados sin conexión".
+    in property <string> usage-line;
+    in property <int> cap-mb;
+    in property <int> prefetch: 3;
+    in property <bool> background: true;
+    in property <int> refresh-min: 60;
+    in property <string> cache-dir;
+    callback set-cap(string);
+    callback set-prefetch(string);
+    callback toggle-background();
+    callback set-refresh(string);
+    callback clear-cache();
+    callback open-cache-dir();
+
+    // --- The table's scope, when it is (inside) a source ----------------
+    in property <string> scope-id;
+    in property <string> scope-name;
+    in property <string> scope-sub;
+    in property <int> scope-state;
+    in property <string> scope-state-text;
+    in property <string> scope-traffic;
+    /// "siguiente intento en 1:40", or "".
+    in property <string> scope-retry;
+    in property <string> scope-offline-text;
+    /// Held folders: "La carpeta está vacía en el servidor. ¿Quitar…?", or "".
+    in property <string> scope-held;
+
+    /// Phone tree: the first offline source among the roots, for its banner.
+    in property <string> tree-offline-id;
+    in property <string> tree-offline-text;
+    in property <string> tree-offline-retry;
+
+    /// The transport's note for a remote track: "desde la caché", "cargando…".
+    in property <string> now-note;
+
+    pure public function state-color(state: int) -> color {
+        state == 1 ? Theme.ok-fg
+            : (state == 2 ? Theme.warning-fg
+            : (state == 4 ? Theme.error-fg : Theme.text-secondary));
+    }
+    pure public function cap-label(mb: int) -> string {
+        mb == 0 ? @tr("sin límite") : (floor(mb / 1024) + " GB")
+    }
+    pure public function refresh-label(min: int) -> string {
+        min == 0 ? @tr("nunca")
+            : (min < 60 ? (min + " min") : (min == 60 ? @tr("1 hora") : @tr("{} horas", floor(min / 60))))
+    }
+}
+
+/// The server glyph, or the crossed cloud while the source is offline.
+export component SourceIcon inherits Rectangle {
+    in property <int> state;
+    in property <color> ink: Theme.text-secondary;
+    width: 14px;
+    height: 14px;
+    if root.state == 3: Image {
+        width: 100%; height: 100%;
+        source: @image-url("icons/cloud-off.svg");
+        colorize: root.ink;
+    }
+    if root.state != 3: Image {
+        width: 100%; height: 100%;
+        source: @image-url("icons/server.svg");
+        colorize: root.ink;
+    }
+}
+
+/// The "Red" cell's glyph: 2 queued and 3 downloading (arrow), 4 cached
+/// (filled disc), 5 kept offline (pin), 6 unavailable (crossed cloud).
+export component NetGlyph inherits Rectangle {
+    in property <int> net;
+    in property <color> ink;
+    width: 14px;
+    height: 14px;
+    if root.net == 2 || root.net == 3: Image {
+        width: 100%; height: 100%;
+        source: @image-url("icons/download.svg");
+        colorize: root.ink;
+    }
+    if root.net == 4: Image {
+        width: 100%; height: 100%;
+        source: @image-url("icons/cached.svg");
+        colorize: root.ink;
+    }
+    if root.net == 5: Image {
+        width: 100%; height: 100%;
+        source: @image-url("icons/pin.svg");
+        colorize: root.ink;
+    }
+    if root.net == 6: Image {
+        width: 100%; height: 100%;
+        source: @image-url("icons/cloud-off.svg");
+        colorize: root.ink;
+    }
+}
+
+/// A rounded state chip for the phone lists.
+export component StateChip inherits Rectangle {
+    in property <int> state;
+    in property <string> text;
+    height: 22px;
+    width: ct.preferred-width + 16px;
+    border-radius: 11px;
+    background: root.state == 1 ? Theme.ok-bg
+        : (root.state == 2 ? Theme.warning-bg
+        : (root.state == 4 ? Theme.error-bg : Theme.bg-tertiary));
+    ct := Text {
+        text: root.text;
+        color: Net.state-color(root.state);
+        font-size: Theme.font-small;
+        vertical-alignment: center;
+    }
+}
+
+/// The amber "source offline" banner, desktop and phone alike.
+export component OfflineBanner inherits Rectangle {
+    in property <string> text;
+    in property <string> retry-text;
+    callback retry();
+    background: Theme.warning-bg;
+    border-radius: 6px;
+    height: max(36px, bl.preferred-height);
+    bl := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 10px;
+        Image {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("icons/cloud-off.svg");
+            colorize: Theme.warning-fg;
+        }
+        Text {
+            text: root.text;
+            color: Theme.warning-fg;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        if root.retry-text != "": Text {
+            text: root.retry-text;
+            color: Theme.warning-fg;
+            opacity: 0.8;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            width: rt.preferred-width + 16px;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Theme.warning-fg;
+            background: rta.has-hover ? Theme.bg-hover : transparent;
+            rt := Text {
+                text: @tr("Reintentar");
+                color: Theme.warning-fg;
+                font-size: Theme.font-small;
+            }
+            rta := TouchArea { clicked => { root.retry(); } }
+        }
+    }
+}

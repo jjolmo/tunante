@@ -12,6 +12,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ColumnChoice, TableColumn, TableRow } from "types.slint";
 import { MenuRow, MenuDivider } from "widgets.slint";
+import { Net, NetGlyph, OfflineBanner } from "net.slint";
 
 component HeaderCell inherits Rectangle {
     in property <string> label;
@@ -411,6 +412,105 @@ export component TrackTable inherits Rectangle {
             }
         }
 
+        // --- Network source: one line of state, or the offline banner ---
+        if Net.scope-id != "" && Net.scope-state != 3: Rectangle {
+            height: 30px;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                Text {
+                    text: Net.scope-name;
+                    color: Theme.text-primary;
+                    font-size: Theme.font-small;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: Net.scope-sub + " ·";
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    max-width: self.preferred-width;
+                }
+                Text {
+                    text: Net.scope-state-text;
+                    color: Net.state-color(Net.scope-state);
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: Net.scope-traffic;
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: Net.scope-state == 4 ? @tr("Revisar conexión…") : @tr("Actualizar");
+                    color: sla.has-hover ? Theme.accent-hover : Theme.accent;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    sla := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (Net.scope-state == 4) { Net.open-edit(Net.scope-id); } else { Net.refresh(Net.scope-id); }
+                        }
+                    }
+                }
+            }
+        }
+        if Net.scope-id != "" && Net.scope-state == 3: OfflineBanner {
+            text: Net.scope-offline-text;
+            retry-text: Net.scope-retry;
+            retry => { Net.retry(Net.scope-id); }
+        }
+        if Net.scope-id != "" && Net.scope-held != "": held := Rectangle {
+            property <bool> armed;
+            height: 32px;
+            background: Theme.warning-bg;
+            border-radius: 6px;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                spacing: 10px;
+                Text {
+                    text: Net.scope-held;
+                    color: Theme.warning-fg;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 22px;
+                    width: hbt.preferred-width + 16px;
+                    border-radius: 4px;
+                    background: held.armed ? #a33333 : (hba.has-hover ? Theme.bg-hover : transparent);
+                    border-width: 1px;
+                    border-color: held.armed ? #a33333 : Theme.warning-fg;
+                    hbt := Text {
+                        text: held.armed ? @tr("¿Seguro? Pulsa otra vez") : @tr("Quitar sus pistas");
+                        color: held.armed ? #ffffff : Theme.warning-fg;
+                        font-size: Theme.font-small;
+                    }
+                    hba := TouchArea {
+                        clicked => {
+                            if (held.armed) {
+                                held.armed = false;
+                                Net.confirm-held(Net.scope-id);
+                            } else {
+                                held.armed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // --- Header ---
         header := Rectangle {
             height: 30px;
@@ -693,7 +793,7 @@ export component TrackTable inherits Rectangle {
                             }
                             if root.menu-game != "" || root.menu-artist != ""
                                 || root.menu-album != "" || root.menu-console != "": MenuDivider {}
-                            MenuRow {
+                            if row.net == 0: MenuRow {
                                 label: @tr("Editar metadatos…");
                                 chosen => { root.edit-requested(i); menu.close(); }
                             }
@@ -718,13 +818,27 @@ export component TrackTable inherits Rectangle {
                                     : @tr("Convertir a MP3…");
                                 chosen => { root.convert-requested(i); menu.close(); }
                             }
-                            MenuRow {
+                            if row.net == 0: MenuRow {
                                 label: @tr("Abrir carpeta");
                                 chosen => { root.open-folder(i); menu.close(); }
                             }
                             MenuRow {
                                 label: @tr("Fijar carpeta");
                                 chosen => { root.pin-folder(i); menu.close(); }
+                            }
+                            // A network track: what the cache keeps of it.
+                            if row.net > 0: MenuDivider {}
+                            if row.net > 0 && row.net != 5: MenuRow {
+                                label: @tr("Guardar sin conexión");
+                                chosen => { Net.pin-track(row.path); menu.close(); }
+                            }
+                            if row.net == 5: MenuRow {
+                                label: @tr("Quitar de sin conexión");
+                                chosen => { Net.unpin-track(row.path); menu.close(); }
+                            }
+                            if row.net > 0: MenuRow {
+                                label: @tr("Descargar carpeta");
+                                chosen => { Net.fetch-folder(row.path); menu.close(); }
                             }
                         }
                     }
@@ -733,6 +847,31 @@ export component TrackTable inherits Rectangle {
                 HorizontalLayout {
                     for col[ci] in root.columns: Rectangle {
                         width: cells-width.width * col.fraction;
+                        // Offline and not cached: shown, but it cannot play now.
+                        opacity: row.dim && !row.selected && !playing ? 0.5 : 1.0;
+
+                        // A network track's cache state: one glyph and a word.
+                        if col.key == "net": HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 5px;
+                            property <color> ink: row.selected || playing ? Theme.text-on-selected
+                                : (row.net == 2 || row.net == 3 ? Theme.warning-fg
+                                : (row.net == 4 || row.net == 5 ? Theme.accent : Theme.text-secondary));
+                            if row.net >= 2: NetGlyph {
+                                y: (parent.height - self.height) / 2;
+                                net: row.net;
+                                ink: parent.ink;
+                            }
+                            Text {
+                                text: row.net-text;
+                                color: parent.ink;
+                                font-size: Theme.font-small;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
 
                         // A dedicated "playing" column: the play glyph on the
                         // row that sounds, and the queue position on a row that
@@ -746,7 +885,7 @@ export component TrackTable inherits Rectangle {
                             vertical-alignment: center;
                             horizontal-alignment: center;
                         }
-                        if col.key != "stars" && col.key != "playing": Text {
+                        if col.key != "stars" && col.key != "playing" && col.key != "net": Text {
                             x: 6px;
                             width: parent.width - 12px;
                             height: 100%;

@@ -28,7 +28,9 @@ pub fn materialise(
     Ok(None)
 }
 
+// Mirrors the real API; without the feature only `Local` is ever reached.
 #[cfg(not(feature = "net"))]
+#[allow(dead_code)]
 mod stub {
     #[derive(Clone)]
     pub struct Lease;

@@ -7,6 +7,7 @@
 // list of directories drawn by us.
 
 import { Theme } from "theme.slint";
+import { Net } from "net.slint";
 
 component Toggle inherits Rectangle {
     in property <string> label;
@@ -216,9 +217,20 @@ export component OnboardingSheet inherits Rectangle {
                 }
                 HorizontalLayout {
                     alignment: start;
+                    spacing: Theme.gap;
                     Button {
                         label: @tr("Añadir carpeta…");
                         clicked => { root.add-folder(); }
+                    }
+                    if Net.available: Text {
+                        text: @tr("Carpeta de red…");
+                        color: nla.has-hover ? Theme.accent-hover : Theme.accent;
+                        font-size: Theme.font-body;
+                        vertical-alignment: center;
+                        nla := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Net.open-add(); }
+                        }
                     }
                 }
                 Toggle {

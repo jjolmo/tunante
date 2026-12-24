@@ -12,6 +12,7 @@ import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, Fmt } from "theme.slint";
 import { FolderRow, LooseRow, ShortcutRow } from "types.slint";
 import { DbSliderRow } from "widgets.slint";
+import { Net, SourceIcon } from "net.slint";
 
 // Left navigation entry.
 component NavItem inherits Rectangle {
@@ -74,11 +75,12 @@ component Group inherits Rectangle {
 component FormRow inherits HorizontalLayout {
     in property <string> label;
     in property <bool> dim;
+    in property <length> label-width: 230px;
     height: 30px;
     spacing: 12px;
     Text {
         text: root.label;
-        width: 230px;
+        width: root.label-width;
         color: root.dim ? Theme.text-muted : Theme.text-primary;
         font-size: Theme.font-body;
         vertical-alignment: center;
@@ -286,8 +288,8 @@ component Note inherits Text {
 }
 
 export component DesktopSettings inherits Rectangle {
-    // 0 General · 1 Biblioteca · 2 Carátulas · 3 DSP · 4 Apariencia ·
-    // 5 Atajos · 6 Acerca de
+    // 0 General · 1 Biblioteca · 2 Red y caché · 3 Carátulas · 4 DSP ·
+    // 5 Apariencia · 6 Atajos · 7 Acerca de
     property <int> tab: 0;
 
     in property <float> volume;
@@ -541,11 +543,12 @@ export component DesktopSettings inherits Rectangle {
                         spacing: 1px;
                         NavItem { label: @tr("General"); active: root.tab == 0; clicked => { root.tab = 0; } }
                         NavItem { label: @tr("Biblioteca"); active: root.tab == 1; clicked => { root.tab = 1; } }
-                        NavItem { label: @tr("Carátulas"); active: root.tab == 2; clicked => { root.tab = 2; } }
-                        NavItem { label: @tr("DSP"); active: root.tab == 3; clicked => { root.tab = 3; } }
-                        NavItem { label: @tr("Apariencia"); active: root.tab == 4; clicked => { root.tab = 4; } }
-                        NavItem { label: @tr("Atajos"); active: root.tab == 5; clicked => { root.tab = 5; } }
-                        NavItem { label: @tr("Acerca de"); active: root.tab == 6; clicked => { root.tab = 6; } }
+                        NavItem { label: @tr("Red y caché"); active: root.tab == 2; clicked => { root.tab = 2; } }
+                        NavItem { label: @tr("Carátulas"); active: root.tab == 3; clicked => { root.tab = 3; } }
+                        NavItem { label: @tr("DSP"); active: root.tab == 4; clicked => { root.tab = 4; } }
+                        NavItem { label: @tr("Apariencia"); active: root.tab == 5; clicked => { root.tab = 5; } }
+                        NavItem { label: @tr("Atajos"); active: root.tab == 6; clicked => { root.tab = 6; } }
+                        NavItem { label: @tr("Acerca de"); active: root.tab == 7; clicked => { root.tab = 7; } }
                         Rectangle { vertical-stretch: 1; }
                     }
                 }
@@ -864,8 +867,173 @@ export component DesktopSettings inherits Rectangle {
                                 }
                             }
 
-                            // ===== Carátulas =====
+                            // ===== Red y caché =====
                             if root.tab == 2: VerticalLayout {
+                                spacing: 18px;
+                                Group {
+                                    title: @tr("Carpetas de red");
+                                    Rectangle {
+                                        height: nl.preferred-height + 2px;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        border-radius: 3px;
+                                        background: Theme.bg-secondary;
+                                        nl := VerticalLayout {
+                                            padding: 1px;
+                                            for ns in Net.sources: Rectangle {
+                                                height: 40px;
+                                                HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 4px;
+                                                    spacing: 10px;
+                                                    SourceIcon {
+                                                        state: ns.state;
+                                                        y: (parent.height - self.height) / 2;
+                                                    }
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        horizontal-stretch: 1;
+                                                        Text {
+                                                            text: ns.name;
+                                                            color: Theme.text-primary;
+                                                            font-size: Theme.font-body;
+                                                            overflow: elide;
+                                                        }
+                                                        Text {
+                                                            text: ns.sub;
+                                                            color: Theme.text-muted;
+                                                            font-size: Theme.font-small;
+                                                            overflow: elide;
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: (ns.state == 1 ? "● " : "") + ns.state-text;
+                                                        color: Net.state-color(ns.state);
+                                                        font-size: Theme.font-small;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    Push {
+                                                        y: (parent.height - self.height) / 2;
+                                                        label: @tr("Editar");
+                                                        clicked => { Net.open-edit(ns.id); }
+                                                    }
+                                                    ArmedPush {
+                                                        y: (parent.height - self.height) / 2;
+                                                        label: @tr("Quitar");
+                                                        armed-label: @tr("¿Quitarla?");
+                                                        fired => { Net.remove(ns.id); }
+                                                    }
+                                                }
+                                            }
+                                            if Net.sources.length == 0: Rectangle {
+                                                height: 30px;
+                                                Note {
+                                                    x: 8px;
+                                                    text: Net.available
+                                                        ? @tr("Ninguna carpeta de red todavía.")
+                                                        : @tr("Las carpetas de red no están disponibles");
+                                                }
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Push {
+                                            label: @tr("Añadir carpeta de red…");
+                                            enabled: Net.available;
+                                            clicked => { Net.open-add(); }
+                                        }
+                                    }
+                                }
+                                Group {
+                                    title: @tr("Caché");
+                                    // cached · pinned · free, as one bar.
+                                    Rectangle {
+                                        height: 10px;
+                                        border-radius: 5px;
+                                        background: Theme.bg-tertiary;
+                                        clip: true;
+                                        Rectangle {
+                                            x: 0;
+                                            width: parent.width * clamp(Net.cached-frac - Net.pinned-frac, 0, 1);
+                                            background: Theme.accent;
+                                        }
+                                        Rectangle {
+                                            x: parent.width * clamp(Net.cached-frac - Net.pinned-frac, 0, 1);
+                                            width: parent.width * clamp(Net.pinned-frac, 0, 1);
+                                            background: Theme.ok-fg;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 16px;
+                                        height: 22px;
+                                        Text { text: "■ " + @tr("En caché") + " " + Net.usage-cached; color: Theme.accent; font-size: Theme.font-small; vertical-alignment: center; }
+                                        Text { text: "■ " + @tr("Guardado sin conexión") + " " + Net.usage-pinned; color: Theme.ok-fg; font-size: Theme.font-small; vertical-alignment: center; }
+                                        Text { text: @tr("Libre") + " " + Net.usage-free; color: Theme.text-secondary; font-size: Theme.font-small; vertical-alignment: center; }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    FormRow {
+                                        label: @tr("Tamaño máximo");
+                                        Combo {
+                                            options: ["1 GB", "2 GB", "5 GB", "10 GB", "20 GB", "50 GB", @tr("sin límite")];
+                                            keys: ["1024", "2048", "5120", "10240", "20480", "51200", "0"];
+                                            value: Net.cap-label(Net.cap-mb);
+                                            picked(k) => { Net.set-cap(k); }
+                                        }
+                                    }
+                                    FormRow {
+                                        label: @tr("Precargar las siguientes");
+                                        Combo {
+                                            options: [@tr("ninguna"), @tr("1 pista"), @tr("2 pistas"), @tr("3 pistas"), @tr("4 pistas"), @tr("5 pistas"), @tr("6 pistas"), @tr("7 pistas"), @tr("8 pistas"), @tr("9 pistas"), @tr("10 pistas")];
+                                            keys: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+                                            value: Net.prefetch == 0 ? @tr("ninguna") : (Net.prefetch == 1 ? @tr("1 pista") : @tr("{} pistas", Net.prefetch));
+                                            picked(k) => { Net.set-prefetch(k); }
+                                        }
+                                    }
+                                    Check {
+                                        label: @tr("Indexar en segundo plano");
+                                        checked: Net.background;
+                                        toggled => { Net.toggle-background(); }
+                                    }
+                                    Note {
+                                        text: @tr("Leer etiquetas y duraciones sin esperar a reproducir");
+                                        height: 18px;
+                                    }
+                                    Note {
+                                        text: @tr("Lo guardado sin conexión no se borra nunca para hacer sitio, aunque pase del tamaño máximo.");
+                                        height: 18px;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        ArmedPush {
+                                            label: @tr("Vaciar caché");
+                                            armed-label: @tr("¿Vaciar la caché?");
+                                            fired => { Net.clear-cache(); }
+                                        }
+                                        Note { text: @tr("Conserva lo guardado sin conexión") + " · " + Net.cache-dir; }
+                                        Push {
+                                            label: @tr("Abrir carpeta");
+                                            clicked => { Net.open-cache-dir(); }
+                                        }
+                                    }
+                                }
+                                Group {
+                                    title: @tr("Actualización");
+                                    FormRow {
+                                        label: @tr("Comprobar cambios cada");
+                                        Combo {
+                                            options: [@tr("nunca"), "15 min", @tr("1 hora"), @tr("6 horas")];
+                                            keys: ["0", "15", "60", "360"];
+                                            value: Net.refresh-label(Net.refresh-min);
+                                            picked(k) => { Net.set-refresh(k); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ===== Carátulas =====
+                            if root.tab == 3: VerticalLayout {
                                 spacing: 18px;
                                 Group {
                                     title: @tr("Carátulas");
@@ -913,7 +1081,7 @@ export component DesktopSettings inherits Rectangle {
                             }
 
                             // ===== DSP =====
-                            if root.tab == 3: VerticalLayout {
+                            if root.tab == 4: VerticalLayout {
                                 spacing: 18px;
                                 Note { text: root.dsp-status; height: 18px; }
                                 Group {
@@ -1004,7 +1172,7 @@ export component DesktopSettings inherits Rectangle {
                             }
 
                             // ===== Apariencia =====
-                            if root.tab == 4: VerticalLayout {
+                            if root.tab == 5: VerticalLayout {
                                 spacing: 18px;
                                 Group {
                                     title: @tr("Presentación");
@@ -1085,7 +1253,7 @@ export component DesktopSettings inherits Rectangle {
                             }
 
                             // ===== Atajos =====
-                            if root.tab == 5: VerticalLayout {
+                            if root.tab == 6: VerticalLayout {
                                 spacing: 18px;
                                 Group {
                                     title: @tr("Globales");
@@ -1139,7 +1307,7 @@ export component DesktopSettings inherits Rectangle {
                             }
 
                             // ===== Acerca de =====
-                            if root.tab == 6: VerticalLayout {
+                            if root.tab == 7: VerticalLayout {
                                 spacing: 18px;
                                 HorizontalLayout {
                                     spacing: 14px;
@@ -1284,6 +1452,354 @@ export component DesktopSettings inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                         label: @tr("Cerrar");
                         clicked => { root.close(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A one-line text field at the Combo's metrics, for the desktop's forms.
+component FormField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> password;
+    callback edited(string);
+    width: 220px;
+    height: 26px;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: fi.has-focus ? Theme.accent : (ft.has-hover ? Theme.text-secondary : Theme.border);
+    background: Theme.bg-secondary;
+    ft := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { fi.focus(); }
+    }
+    fi := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: 100%;
+        color: Theme.text-primary;
+        font-size: Theme.font-body;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.password ? InputType.password : InputType.text;
+        text <=> root.text;
+        edited => { root.edited(self.text); }
+    }
+    if root.text == "" && !fi.has-focus: Text {
+        x: 8px;
+        width: parent.width - 16px;
+        text: root.placeholder;
+        color: Theme.text-muted;
+        font-size: Theme.font-body;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// The fingerprint panel shown when a server needs trusting: amber for a first
+// connection or a self-signed certificate, red when a known key changed.
+component TrustPanel inherits Rectangle {
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Net.trust-changed ? Theme.error-fg : Theme.warning-fg;
+    background: Net.trust-changed ? Theme.error-bg : Theme.warning-bg;
+    height: tl.preferred-height;
+    tl := VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
+        Text {
+            text: Net.trust-title;
+            color: Net.trust-changed ? Theme.error-fg : Theme.warning-fg;
+            font-size: Theme.font-body;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: Net.trust-note;
+            color: Theme.text-primary;
+            font-size: Theme.font-small;
+            wrap: word-wrap;
+        }
+        Text {
+            text: Net.trust-fp;
+            color: Theme.text-primary;
+            font-family: "monospace";
+            font-size: Theme.font-small;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Push {
+                label: Net.sftp ? @tr("Confiar y continuar") : @tr("Confiar en este certificado");
+                primary: true;
+                clicked => { Net.trust(); }
+            }
+            Push {
+                label: @tr("Cancelar");
+                clicked => { Net.distrust(); }
+            }
+        }
+    }
+}
+
+// Add or edit a network folder: a modal in the Ajustes style. Its fields live
+// in the `Net` global, so Rust reads them straight from there.
+export component NetSourceDialog inherits Rectangle {
+    background: #000000cc;
+    TouchArea { clicked => { Net.close-dialog(); } }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) { Net.close-dialog(); return accept; }
+            reject
+        }
+    }
+
+    Rectangle {
+        width: min(620px, root.width - 48px);
+        height: min(body.preferred-height + 40px, root.height - 48px);
+        background: Theme.bg-primary;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.border;
+        clip: true;
+        TouchArea {}
+
+        VerticalLayout {
+            Rectangle {
+                height: 40px;
+                background: Theme.bg-secondary;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 8px;
+                    Text {
+                        text: Net.editing-id == "" ? @tr("Añadir carpeta de red") : @tr("Editar carpeta de red");
+                        color: Theme.text-primary;
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        width: 32px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 3px;
+                        background: dx.has-hover ? Theme.bg-hover : transparent;
+                        Text {
+                            text: "×";
+                            color: dx.has-hover ? Theme.text-primary : Theme.text-secondary;
+                            font-size: Theme.font-small;
+                        }
+                        dx := TouchArea { clicked => { Net.close-dialog(); } }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            ScrollView {
+                vertical-stretch: 1;
+                body := VerticalLayout {
+                    padding: 18px;
+                    padding-top: 16px;
+                    spacing: 14px;
+
+                    // WebDAV | SFTP
+                    HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            height: 26px;
+                            width: 200px;
+                            border-radius: 3px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            background: Theme.bg-secondary;
+                            HorizontalLayout {
+                                for k[ki] in ["WebDAV", "SFTP"]: Rectangle {
+                                    border-radius: 3px;
+                                    background: (ki == 1) == Net.sftp ? Theme.bg-selected
+                                        : (kt.has-hover ? Theme.bg-hover : transparent);
+                                    Text {
+                                        text: k;
+                                        color: (ki == 1) == Net.sftp ? Theme.text-on-selected : Theme.text-primary;
+                                        font-size: Theme.font-body;
+                                    }
+                                    kt := TouchArea {
+                                        clicked => {
+                                            if ((ki == 1) != Net.sftp) {
+                                                Net.sftp = ki == 1;
+                                                Net.form-edited();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Group {
+                        title: @tr("Conexión");
+                        FormRow {
+                            label: @tr("Nombre");
+                            label-width: 150px;
+                            FormField {
+                                width: 340px;
+                                text <=> Net.name;
+                                placeholder: Net.sftp ? "Casa-pi" : "NAS · VGM";
+                            }
+                        }
+                        if !Net.sftp: FormRow {
+                            label: @tr("URL");
+                            label-width: 150px;
+                            FormField {
+                                width: 340px;
+                                text <=> Net.url;
+                                placeholder: "https://nas.local:5006/música/vgm";
+                                edited => { Net.form-edited(); }
+                            }
+                        }
+                        if Net.sftp: FormRow {
+                            label: @tr("Servidor y puerto");
+                            label-width: 150px;
+                            FormField {
+                                width: 270px;
+                                text <=> Net.host;
+                                placeholder: "casa-pi.local";
+                                edited => { Net.form-edited(); }
+                            }
+                            FormField {
+                                width: 62px;
+                                text <=> Net.port;
+                                placeholder: "22";
+                                edited => { Net.form-edited(); }
+                            }
+                        }
+                        FormRow {
+                            label: @tr("Usuario");
+                            label-width: 150px;
+                            FormField {
+                                width: 340px;
+                                text <=> Net.user;
+                                edited => { Net.form-edited(); }
+                            }
+                        }
+                        if Net.sftp: FormRow {
+                            label: @tr("Autenticación");
+                            label-width: 150px;
+                            Combo {
+                                options: [@tr("Contraseña"), @tr("Clave privada"), @tr("Agente SSH")];
+                                keys: ["0", "1", "2"];
+                                value: Net.auth == 1 ? @tr("Clave privada") : (Net.auth == 2 ? @tr("Agente SSH") : @tr("Contraseña"));
+                                picked(k) => { Net.auth = k.to-float(); Net.form-edited(); }
+                            }
+                        }
+                        if Net.sftp && Net.auth == 1: FormRow {
+                            label: @tr("Clave");
+                            label-width: 150px;
+                            FormField {
+                                width: 236px;
+                                text <=> Net.key-path;
+                                placeholder: "~/.ssh/id_ed25519";
+                                edited => { Net.form-edited(); }
+                            }
+                            Push {
+                                label: @tr("Elegir…");
+                                clicked => { Net.pick-key(); }
+                            }
+                        }
+                        if Net.sftp && Net.auth == 1: FormRow {
+                            label: @tr("Frase de paso");
+                            label-width: 150px;
+                            FormField {
+                                width: 340px;
+                                password: true;
+                                text <=> Net.passphrase;
+                                edited => { Net.form-edited(); }
+                            }
+                        }
+                        if !Net.sftp || Net.auth == 0: FormRow {
+                            label: @tr("Contraseña");
+                            label-width: 150px;
+                            FormField {
+                                width: 236px;
+                                password: true;
+                                text <=> Net.password;
+                                placeholder: Net.editing-id != "" ? @tr("(sin cambios)") : "";
+                                edited => { Net.form-edited(); }
+                            }
+                            Check {
+                                label: @tr("Recordar");
+                                checked: Net.remember;
+                                toggled => { Net.remember = !Net.remember; }
+                            }
+                        }
+                        if (!Net.sftp || Net.auth != 2) && Net.remember: HorizontalLayout {
+                            padding-left: 162px;
+                            Note {
+                                text: Net.secrets-to-file
+                                    ? @tr("Se guardará en un archivo de Tunante, no en el llavero del sistema")
+                                    : @tr("Se guarda en el llavero del sistema.");
+                                height: 18px;
+                            }
+                        }
+                        if Net.sftp: FormRow {
+                            label: @tr("Carpeta remota");
+                            label-width: 150px;
+                            FormField {
+                                width: 340px;
+                                text <=> Net.folder;
+                                placeholder: "/srv/music";
+                                edited => { Net.form-edited(); }
+                            }
+                        }
+                        if !Net.sftp: HorizontalLayout {
+                            padding-left: 162px;
+                            Check {
+                                label: @tr("Permitir HTTP sin cifrar");
+                                checked: Net.allow-http;
+                                toggled => { Net.allow-http = !Net.allow-http; Net.form-edited(); }
+                            }
+                        }
+                    }
+
+                    if Net.trust-needed: TrustPanel {}
+
+                    if Net.test-message != "" && !Net.trust-needed: Text {
+                        text: (Net.tested-ok ? "✓ " : "") + Net.test-message;
+                        color: Net.tested-ok ? Theme.ok-fg : (Net.test-failed ? Theme.error-fg : Theme.text-secondary);
+                        font-size: Theme.font-body;
+                        wrap: word-wrap;
+                    }
+                    if Net.dialog-error != "": Text {
+                        text: Net.dialog-error;
+                        color: Theme.error-fg;
+                        font-size: Theme.font-body;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Push {
+                            label: Net.testing ? @tr("Probando…") : @tr("Probar conexión");
+                            enabled: !Net.testing;
+                            clicked => { Net.test(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Push {
+                            label: @tr("Cancelar");
+                            clicked => { Net.close-dialog(); }
+                        }
+                        Push {
+                            label: Net.editing-id == "" ? @tr("Añadir") : @tr("Guardar");
+                            primary: true;
+                            // Editing may keep the stored password, which a
+                            // test cannot use, so only adding waits for one.
+                            enabled: Net.editing-id != "" || Net.tested-ok;
+                            clicked => { Net.save(); }
+                        }
                     }
                 }
             }
